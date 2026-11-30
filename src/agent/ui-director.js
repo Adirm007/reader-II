@@ -450,7 +450,7 @@
           + '<textarea id="rd-brief" data-d="brief" rows="9" spellcheck="false" placeholder="还没有简报：点「立即巡检」让场记写一份，或自己写。">' + esc(brief.text) + '</textarea></div>'
           + '<div class="ra-row ra-mt">' + button('dir-brief-save', '保存简报', 'is-small') + '<span class="ra-note" id="rd-brief-count">' + brief.text.length + ' / ' + limit + ' 字</span></div>';
         html += fold('outline', '当前大纲（第 ' + esc(outline.version) + ' 版' + (outline.index && outline.index.totalPhases ? ' · ' + esc(outline.index.totalPhases) + ' 个 Phase' : '') + '）',
-          '<p class="ra-note">两次结构重构之间，大纲是只读的静态前缀（场记每轮都带着它，改一个字就要重新计费）。在这里改完保存，会存成新的一版并从当前楼层起生效；板块 C 的「后台完整实情」只有导演能看，不会进简报。</p>'
+          '<p class="ra-note">两次结构重构之间，大纲是只读的静态前缀（场记每轮都带着它，改一个字就要重新计费）。在这里改完保存，会存成新的一版并从当前楼层起生效；板块 C 的「后台完整实情」由场记按需提炼为仅供正文理解的情绪与幕后脉络，并在简报中划定不向玩家提前剧透的展示边界。</p>'
           + '<textarea id="rd-outline" class="rd-editor" data-d="outline" rows="16" spellcheck="false">' + esc(outline.text) + '</textarea>'
           + '<div class="ra-row ra-mt">' + button('dir-outline-save', '保存为新的一版', 'is-small', !!s.work) + '<span class="ra-note">留存的版本：'
           + outline.versions.map(function (item) { return '第 ' + esc(item.n) + ' 版' + (item.note ? '（' + esc(item.note) + '）' : ''); }).join('、') + '</span></div>');
