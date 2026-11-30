@@ -558,7 +558,8 @@
         + tag('记忆：' + (!memorySettings.enabled ? '关闭' : threads.isUnbound() ? '无卡 · 手动整理' : memory.targetStore() === 'ocean' ? '《' + memorySettings.oceanBook + '》' : '当前聊天'))
         + tag('权限：' + footPermission());
       if (contextUsage) {
-        node.innerHTML += tag('上下文约 ' + Number(contextUsage.used).toLocaleString() + ' / ' + Number(contextUsage.contextWindow).toLocaleString() + ' tokens');
+        node.innerHTML += tag('上下文约 ' + Number(contextUsage.used).toLocaleString() + ' / ' + Number(contextUsage.contextWindow).toLocaleString() + ' tokens'
+          + (contextUsage.compactAt > 0 ? ' · ' + Number(contextUsage.compactAt).toLocaleString() + ' 起' + (agent.getSettings().contextStrategy === 'handoff' ? '交接' : '压缩') : ''));
       }
       var status = toolStatus();
       var mode = TOOL_MODE[status.mode] ? status.mode : 'none';
@@ -994,6 +995,8 @@
         + '<div class="ra-form" id="ra-model-fields" data-profile-key="' + esc(profile.key) + '">'
         + '<p class="ra-note wide">当前窗口 · <b>' + esc(Number(caps.contextWindow).toLocaleString()) + '</b> tokens（' + esc(origin[caps.origin] || caps.origin) + '）</p>'
         + '<label for="ra-window">上下文窗口（0 自动）</label><input type="number" id="ra-window" data-s="model.contextWindow" min="0" max="100000000" step="1" value="' + esc(profile.contextWindow || 0) + '">'
+        + '<label for="ra-compact-at">压缩阈值（0 自动）</label><input type="number" id="ra-compact-at" data-s="model.compactAt" min="0" max="100000000" step="1" value="' + esc(profile.compactAt || 0) + '">'
+        + '<p class="ra-note wide">上下文估算到这么多 tokens 就压缩或交接，方式在「生成参数」的「上下文接近上限」里选。0 表示接近窗口上限时才做；不少模型离上限还远就开始变迟钝，可以按体感调低。</p>'
         + '<label for="ra-effort">思考档位</label><select id="ra-effort" data-s="model.reasoningEffort">' + modelUi.effortOptions(profile.reasoningEffort) + '</select>'
         + '<label for="ra-image-mode">图片接口</label><select id="ra-image-mode" data-s="model.imageMode">' + option('auto', '自动识别', profile.imageMode) + option('chat', '多模态对话', profile.imageMode) + option('generation', '独立 API 图像生成接口', profile.imageMode) + '</select>'
         + '<details class="wide ra-fold"><summary>' + icon('chevron') + '反代专用参数</summary><div class="ra-fold-body">'
@@ -1308,6 +1311,9 @@
             } catch (error) { invalid = [input, '额外请求参数必须是有效的 JSON 对象']; }
           }
           if (field === 'contextWindow' && !input.validity.valid) invalid = [input, '上下文窗口应为 0 至 100000000 的整数'];
+          if (field === 'compactAt' && (!input.validity.valid || value > 0 && value < modules.AGENT_MIN_COMPACT_AT)) {
+            invalid = [input, '压缩阈值应为 0（自动），或 ' + modules.AGENT_MIN_COMPACT_AT + ' 至 100000000 的整数'];
+          }
           modelPatch[field] = value;
         }
         else if (key.indexOf('a.') === 0) agentPatch[key.slice(2)] = value;

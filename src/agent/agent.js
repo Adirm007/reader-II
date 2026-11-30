@@ -71,6 +71,8 @@
    * 单条超长的留首尾，总量有上限。
    */
   var USER_ECHO_TOKENS = 20000;
+  /* 设了压缩阈值时原话按阈值内的空间排，但至少留这么多（窗口放得下的话）：阈值设得低，也不能把用户交代的要求挤成一句概括。 */
+  var USER_ECHO_FLOOR = 4000;
   var USER_ECHO_ITEM_CHARS = 12000;
   var USER_ECHO_STORE_CHARS = 48000;
   var USER_ECHO_FALLBACK = '（此前用户说过的话较多，要点已整理进下面的工作摘要。）';
@@ -151,10 +153,16 @@
       effort: effortLevel(source.effort), rules: rules };
   }
 
+  /* 压缩阈值的下限：再低就只装得下系统提示和本轮输入，压了也腾不出地方（多半是想填 128000 却填了 128）。 */
+  var MIN_COMPACT_AT = 4096;
+
   function normalizeProfile(source) {
     source = source || {};
+    var compactAt = clampInt(source.compactAt, 0, 100000000, 0);
     return {
       contextWindow: clampInt(source.contextWindow, 0, 100000000, 0),
+      /* 压缩阈值：上下文估算到这么多 token 就压缩或交接；0 = 接近窗口上限时才做（见 createAgent 里的 softInput）。 */
+      compactAt: compactAt && Math.max(MIN_COMPACT_AT, compactAt),
       reasoningEffort: effortLevel(source.reasoningEffort),
       imageMode: ['chat', 'generation'].includes(source.imageMode) ? source.imageMode : 'auto',
       modelParameters: modules.isObject(source.modelParameters) ? modules.clone(source.modelParameters) : {}
@@ -706,6 +714,24 @@
       return sizer.messages(messages, toolSize ? toolSize + 16 : 8);
     }
 
+    /*
+     * 压缩阈值（模型参数 compactAt）：不少模型离窗口上限还远就开始变迟钝，用户可以按体感把压缩 / 交接提前到某个 token 数。
+     * 它只决定什么时候压、压完各项（原话、摘要）按多大的空间排，不改窗口本身：回复预留、超窗判断照旧按真实窗口算。
+     * 返回这个空间；没设阈值或阈值不比窗口小时，就是窗口里的输入空间，与以前一样。
+     */
+    function softInput(route) {
+      return route.compactAt > 0 ? Math.min(route.input, route.compactAt) : route.input;
+    }
+
+    /* 压缩能腾出来的部分：系统提示、本轮输入、收尾提示、原话回显和已有的摘要压了也不会变小，不算在内。 */
+    function looseSize(messages) {
+      var total = 0;
+      messages.forEach(function (item) {
+        if (!(item.role === 'system' || item.activeInput || item.checkpoint || item.continuation || item.echo)) total += sizer.message(item);
+      });
+      return total;
+    }
+
     /* 用户的要求单列第一项：摘要以当前这句为重点、又按「最新证据为准」去重时，早先交代、后来没再提的要求最容易被丢掉。 */
     var SUMMARY_PROMPT = '你是任务交接摘要整理器。仅依据提供的对话、工具输出与既有摘要，整理一份紧凑、可直接接续工作的交接单，依次写：'
       + '一、用户提出过的全部要求、设定、偏好与约束，逐条列出，保留原词和具体数值；早先提出、之后没有被用户明确改口的要求一条都不能省，'
@@ -721,12 +747,14 @@
           + '已执行工具批次：' + message.roundSummary + (message.roundTail ? '\n' + message.roundTail : '');
         return (message.toolResult ? '工具返回' : message.role === 'user' ? '用户' : '助手') + '：' + (message.content || '');
       });
+      /* 设了压缩阈值时，摘要请求本身也不超过它（至少按 16384 切段，免得切得太碎）：模型过了阈值变迟钝，摘要一样会写走样。 */
+      var span = route.compactAt > 0 ? Math.min(route.window, Math.max(route.compactAt, 16384)) : route.window;
       var cap = Math.max(2048, Math.min(4096, settings.maxTokens || 0));
-      var limit = Math.min(cap, Math.floor(room * 0.55), Math.floor(route.window * 0.12));
+      var limit = Math.min(cap, Math.floor(room * 0.55), Math.floor(span * 0.12));
       if (limit < 80) throw new Error('系统指令、工具和本次输入已占满模型窗口，无法容纳任务摘要。请缩短当前输入或调整模型窗口。');
-      var question = input.slice(0, prefixLength(input, Math.min(600, Math.floor(route.window / 12))));
+      var question = input.slice(0, prefixLength(input, Math.min(600, Math.floor(span / 12))));
       var header = '当前这句用户输入（帮助判断重点；更早的要求同样要保留）：' + question + '\n';
-      var chunkSize = route.window - (limit * 2 + tokenEstimate(SUMMARY_PROMPT + header) + Math.ceil(route.window * 0.06) + 128);
+      var chunkSize = span - (limit * 2 + tokenEstimate(SUMMARY_PROMPT + header) + Math.ceil(span * 0.06) + 128);
       if (chunkSize < 128) throw new Error('当前模型窗口过小，无法容纳摘要请求');
       var rolling = '', chunk = '', left = chunkSize;
       async function digest() {
@@ -885,7 +913,7 @@
       }
       var parameters = Object.assign({}, profile.modelParameters);
       return applyWindow({
-        model: info.model || '', key: key,
+        model: info.model || '', key: key, compactAt: profile.compactAt,
         imageOnly: profile.imageMode === 'generation' || (profile.imageMode === 'auto' && info.imageGenerationOnly),
         imageChat: profile.imageMode === 'chat' || (profile.imageMode === 'auto' && info.imageChatModel),
         options: { route: 'agent', profileKey: info.profileKey, temperature: settings.temperature, reasoningEffort: profile.reasoningEffort,
@@ -1358,9 +1386,11 @@
           if (job.todos.length) tail = planText(job.todos) + '\n' + tail;
           var fresh = resumedMessages(messages[0], '', userMessage, tail);
           var fixed = estimateRequest(fresh, lite, proto);
-          /* 用户原话的预算随窗口定；同一个窗口里只排一次，前缀不变，好吃缓存。 */
-          var echoBudget = Math.min(USER_ECHO_TOKENS, Math.floor(route.input * 0.2), Math.floor(route.input * 0.7) - fixed);
-          var echoKey = route.key + '|' + route.input;
+          /* 用户原话的预算随窗口（设了压缩阈值时随阈值）定；同一个窗口里只排一次，前缀不变，好吃缓存。 */
+          var room = softInput(route);
+          var echoCap = function (space) { return Math.min(USER_ECHO_TOKENS, Math.floor(space * 0.2), Math.floor(space * 0.7) - fixed); };
+          var echoBudget = Math.min(echoCap(route.input), Math.max(echoCap(room), USER_ECHO_FLOOR));
+          var echoKey = route.key + '|' + route.input + '|' + room;
           if (echoMessage && echoMark !== echoKey) {
             echoMark = echoKey;
             echoMessage.content = userEcho(echoSource, echoBudget) || USER_ECHO_FALLBACK;
@@ -1376,12 +1406,19 @@
             route.input += reserved - adjusted;
             reserved = route.options.maxTokens = adjusted;
           }
-          if (!route.imageOnly && used > route.input * 0.9 && reducible) {
+          /*
+           * 到了用户设的压缩阈值也压。压缩能腾出的部分要攒够一截（阈值的四分之一，至少 2048）才动手：
+           * 阈值设得比系统提示加本轮输入大不了多少时，不至于每一轮都压一遍、把刚做的事又揉进摘要。
+           */
+          var early = route.compactAt > 0 && room < route.input && used > room && looseSize(messages) >= Math.max(2048, Math.floor(room / 4));
+          if (!route.imageOnly && (used > route.input * 0.9 && reducible || early)) {
             emit({ type: 'summarizing', strategy: settings.contextStrategy, used: used, contextWindow: route.window });
             /* 压缩以后，这句之前用户说过的话全部改由原文带上（预算内），摘要只需交代做过的事和结论。 */
             var nextEcho = priorUsers.length ? { role: 'user', echo: true, content: userEcho(priorUsers, echoBudget) || USER_ECHO_FALLBACK } : null;
             var echoSize = nextEcho ? kernel.messageSize(nextEcho) : 0;
-            var summary = await summarize(messages, input, route.input - fixed - echoSize - 32, route, checkActive);
+            /* 摘要的篇幅按阈值内剩下的空间算；阈值几乎被固定部分占满时仍给它留出 3000 的余地（不超过窗口），摘要是压缩后唯一的工作记录。 */
+            var spare = route.input - fixed - echoSize - 32;
+            var summary = await summarize(messages, input, Math.min(spare, Math.max(room - fixed - echoSize - 32, 3000)), route, checkActive);
             checkActive();
             if (opts.remember !== false) {
               if (settings.contextStrategy === 'handoff' && deps.history.handoff) {
@@ -1419,7 +1456,7 @@
             reserved = route.options.maxTokens = Math.min(reserved, remaining);
           }
           emit({ type: 'context', used: route.imageOnly ? tokenEstimate(directImagePrompt(input, persona)) : used, reserved: reserved,
-            contextWindow: route.window, source: route.source, model: route.model });
+            contextWindow: route.window, compactAt: softInput(route) < route.input ? softInput(route) : 0, source: route.source, model: route.model });
         }
 
         /* 运行中途从原生函数调用退回文本协议：往来记录改写成文本的样子，系统提示换成带格式说明与工具手册的那一版。 */
@@ -1759,6 +1796,7 @@
 
   modules.READER_AGENT_VERSION = VERSION;
   modules.AGENT_MAX_STEP_BUDGET = MAX_STEP_BUDGET;
+  modules.AGENT_MIN_COMPACT_AT = MIN_COMPACT_AT;
   modules.normalizeAgentSettings = normalizeSettings;
   modules.createAgentHistory = createAgentHistory;
   modules.createAgent = createAgent;

@@ -521,6 +521,54 @@ test('压缩上下文后，先前交代的用户原话照原文带给模型，�
   assert.match(next, /按方案 A 调整世界书/);
 });
 
+test('压缩阈值：百万窗口照旧按窗口算；设了阈值，上下文一过阈值就压缩，摘要请求也按阈值切段', async () => {
+  const marker = '日志定位#481';
+  const document = '原始记录甲'.repeat(6000) + marker;
+  const { agent, run, log, host } = makeHost({ text: () => '已核对日志定位#481，下一步排班。', backend: () => reply({ content: '记录好了。' }) });
+  const estimate = host.__ReaderIIModules.agentKernel.tokenEstimate;
+  /* 0 是自动；非零值低于 4096 的按 4096 算（多半是想填 128000 却填了 128）。 */
+  agent.saveModelSettings({ contextWindow: 1000000, compactAt: 128 });
+  assert.equal(agent.getModelSettings().compactAt, 4096);
+  agent.saveModelSettings({ compactAt: 0 });
+  assert.equal(agent.getModelSettings().compactAt, 0);
+  assert.equal((await run(document)).error, '');
+  assert.equal((await run('续问')).error, '');
+  assert.equal(log.events.filter((event) => event.type === 'compact').length, 0);
+  assert.ok(log.backend.at(-1).body.messages.some((message) => message.content === document));
+  assert.equal(log.events.filter((event) => event.type === 'context').at(-1).compactAt, 0);
+  agent.saveModelSettings({ compactAt: 20000 });
+  same([agent.getModelSettings().contextWindow, agent.getModelSettings().compactAt], [1000000, 20000]);
+  assert.equal((await run('根据结论排班')).error, '');
+  assert.equal(log.events.filter((event) => event.type === 'compact').length, 1);
+  /* 旧原文约 4 万 tokens：按阈值切成几段摘要，每段请求都在阈值以内，标记照样进了摘要。 */
+  const summaries = log.text.filter((call) => /交接单/.test(call.prompts[0].content));
+  assert.ok(summaries.length >= 2);
+  for (const call of summaries) assert.ok(estimate(call.prompts.map((message) => message.content).join('\n')) < 20000);
+  assert.ok(summaries.some((call) => JSON.stringify(call.prompts).includes(marker)));
+  const wire = log.backend.at(-1).body.messages;
+  assert.ok(!wire.some((message) => message.content === document));
+  assert.match(JSON.stringify(wire), /此前工作摘要/);
+  assert.match(JSON.stringify(wire), /续问/);
+  const context = log.events.filter((event) => event.type === 'context').at(-1);
+  same([context.contextWindow, context.compactAt], [1000000, 20000]);
+  assert.ok(context.used < 20000);
+});
+
+test('压缩阈值比系统提示还低：可压缩的部分攒够一截才压，不会每一轮都压', async () => {
+  const { agent, run, log } = makeHost({ text: () => '已读过王都条目。', backend: (body, turn) => turn <= 4
+    ? reply({ tool_calls: [nativeCall('read', { path: 'wb:/设定集/王都' }, 'call_read_' + turn)] })
+    : reply({ content: '读完了。' }) });
+  agent.saveSettings({ assistantSystemPrompt: '规矩'.repeat(2000) });
+  agent.saveModelSettings({ contextWindow: 1000000, compactAt: 4096 });
+  const result = await run('把王都条目来回读几遍');
+  assert.equal(result.error, '');
+  assert.equal(log.backend.length, 5);
+  const context = log.events.filter((event) => event.type === 'context');
+  assert.ok(context.length >= 5 && context.every((event) => event.used > 4096 && event.compactAt === 4096));
+  assert.equal(log.events.filter((event) => event.type === 'compact').length, 0);
+  assert.equal(log.text.length, 0);
+});
+
 test('编辑保存后，发给模型的请求就是改后的原文；改了被摘要盖住的那条，摘要作废、照原文重发', async () => {
   const spec = '主角设定：Lv.5、特殊种族、时钟塔城平民、完全失忆、27 初始、简约核心技能';
   const fixed = '主角设定：Lv.9、人类、王都骑士、记忆完整';
