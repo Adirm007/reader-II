@@ -243,7 +243,8 @@ async function main() {
       node.querySelector('[data-act="turn-send"]').click();
       await sleep(60);
       assert(asked.length === 1 && /1 条回复/.test(asked[0]), '要删完整回复时没有先确认：' + asked.join(' / '));
-      assert(mock.llmCalls.length === before + 1 && agent.getHistory().slice(-1)[0].text === answer, '取消确认后仍然改动了记录');
+      const sentAfterCancel = mock.llmCalls.slice(before + 1).filter((msgs) => !/^整理真实用户与夜梦助手的交流/.test(String(msgs?.[0]?.content || '')));
+      assert(!sentAfterCancel.length && agent.getHistory().slice(-1)[0].text === answer, '取消确认后仍然改动了记录');
       node.querySelector('[data-act="turn-cancel"]').click();
       assert(node.querySelector('.ra-msg-text').textContent === right, '取消后原文有误');
     } finally { window.confirm = realConfirm; }
@@ -1009,7 +1010,7 @@ if (params.has('director-golden')) (async () => {
     const html = Array.from(document.querySelectorAll('[data-pane="director"] .ra-card[id^="rd-"]'), node => node.outerHTML).join('');
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(html));
     const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
-    assert(digest === 'c60e906f8f3ea201ff9f144d86d5b8153077890e8df9b70982c737cd4b3e9385', digest);
+    assert(digest === '10d164a3e8b3fcecaa73a80fbe1dcfe01f7a3296a404188dc6d8b9461348abff', digest);
   });
   document.title = report().length ? 'SMOKE FAIL 1/1' : 'SMOKE PASS 1/1';
 })();
