@@ -31,7 +31,9 @@ const read = (file) => readFileSync(join(ROOT, file), 'utf8').replace(/\r\n/g, '
 export const ASSETS_MODULE = 'reader-assets';
 export { PROMPTS_MODULE };
 export const DEFAULTS_MODULE = 'reader-defaults';
-const GENERATED_MODULES = new Set([ASSETS_MODULE, PROMPTS_MODULE, DEFAULTS_MODULE]);
+/* 表情差分目录（上游 source/expr-catalog.js 原样包进来）：壳按序号找大厅立绘、提示词与显示钩子共用一条来信正则。 */
+export const EXPR_MODULE = 'reader-expr';
+const GENERATED_MODULES = new Set([ASSETS_MODULE, PROMPTS_MODULE, DEFAULTS_MODULE, EXPR_MODULE]);
 
 /* 顺序即依赖顺序：后面的模块在加载期会用到前面的。 */
 export const CORE_MODULES = [
@@ -42,17 +44,19 @@ export const CORE_MODULES = [
   'src/reader-semantic-codec.js', 'src/reader-semantic-router.js', 'src/reader-character-scan.js',
   'src/reader-adaptation-llm.js', 'src/reader-event-parser.js', 'src/reader-ui-bridge.js', 'src/reader-auto-adapt.js', 'src/reader-lwb-host.js',
   /* 读者界面与提示词 */
-  ASSETS_MODULE, PROMPTS_MODULE, 'src/reader-shell.js', 'src/reader-prompt-placement.js', 'src/reader-prompt.js', 'src/reader-core.js',
+  EXPR_MODULE, ASSETS_MODULE, PROMPTS_MODULE, 'src/reader-shell.js', 'src/reader-prompt-placement.js', 'src/reader-prompt.js', 'src/reader-core.js',
 ];
 export const AGENT_MODULES = [
   'src/reader-memory.js',
   'src/agent/kernel.js', 'src/agent/jobs.js', 'src/agent/store.js', 'src/agent/protocol.js', 'src/agent/permissions.js', 'src/agent/vfs.js', 'src/agent/providers.js', 'src/agent/tools.js',
   'src/agent/net.js', 'src/agent/web.js', 'src/agent/device.js', 'src/agent/mcp.js', 'src/agent/connectors.js', DEFAULTS_MODULE, 'src/agent/skills.js',
-  'src/agent/legacy-tools.js', 'src/agent/personas.js', 'src/agent/agent.js', 'src/agent/updates.js',
+  'src/agent/legacy-tools.js', 'src/agent/personas.js', 'src/agent/tool-exec.js', 'src/agent/agent.js', 'src/agent/updates.js',
   /* 分卷导演（助手的子能力，不随「这张卡」的开关走）：纯逻辑 → 世界书建档 → 运行器。 */
-  'src/agent/director-core.js', 'src/agent/director-wb.js', 'src/agent/director.js',
+  'src/agent/turns.js', 'src/agent/director-core.js', 'src/agent/director-wb.js', 'src/agent/agent-loop.js', 'src/agent/director.js', 'src/agent/director-skill.js',
+  'src/agent/skill-copy.js', 'src/agent/skill-expr.js', 'src/agent/skill-schema.js',
+  'src/agent/skill-packages.js', 'src/agent/skill-events.js', 'src/agent/skill-scheduler.js', 'src/agent/skill-steps.js', 'src/agent/skill-runtime.js', 'src/agent/skill-entries.js',
   'src/agent/ui-theme.js', 'src/agent/ui-net.js', 'src/agent/ui-connectors.js', 'src/agent/ui-models.js', 'src/agent/ui-guide.js',
-  'src/agent/ui-float.js', 'src/agent/ui-director.js', 'src/agent/ui.js', 'src/agent/boot.js',
+  'src/agent/ui-float.js', 'src/agent/ui-controls.js', 'src/agent/ui-director.js', 'src/agent/ui-skills.js', 'src/agent/ui.js', 'src/agent/boot.js',
 ];
 export const EXT_MODULES = [...CORE_MODULES, ...AGENT_MODULES];
 
@@ -78,6 +82,7 @@ const partMarker = (kind, name) => `/* ==== Reader-II ${kind}：${name} ==== */`
  * 抽卡包排在 ReaderTransactions 之后（它要用控制器窗口上的 ReaderTransactions，上游有同样的约束）。 */
 export function controllerParts(parts) {
   return [
+    ['expr-catalog.js', parts.catalog],
     ['controller-prelude.js', parts.prelude],
     ['src/controller/reader-transactions-generic.js', assertNoMacro(read('src/controller/reader-transactions-generic.js'), 'reader-transactions-generic.js')],
     ['generated/reader-gacha.generic.js', read('generated/reader-gacha.generic.js')],
@@ -123,6 +128,20 @@ export function assetsModule(packed, version) {
     '  var modules = root.__ReaderIIModules = root.__ReaderIIModules || {};',
     "  modules.READER_ASSETS_GZIP = '" + packed + "';",
     ...(version ? ['  modules.BUILD_VERSION = ' + JSON.stringify(version) + ';'] : []),
+    "})(typeof globalThis !== 'undefined' ? globalThis : window);",
+  ].join('\n');
+}
+
+/* ---------- 表情差分目录（reader-expr） ---------- */
+export function exprModule() {
+  const source = read('upstream/reader/source/expr-catalog.js');
+  if (!/var ReaderExprCatalog = /.test(source)) throw new Error('upstream/reader/source/expr-catalog.js 里找不到 ReaderExprCatalog，请先同步上游');
+  return [
+    '(function (root) {',
+    '  /* 构建生成（node build.mjs），不要手改：上游 source/expr-catalog.js 原样包进来，挂到 modules.ReaderExprCatalog。 */',
+    source.trim(),
+    '  var modules = root.__ReaderIIModules = root.__ReaderIIModules || {};',
+    '  modules.ReaderExprCatalog = ReaderExprCatalog;',
     "})(typeof globalThis !== 'undefined' ? globalThis : window);",
   ].join('\n');
 }
@@ -181,6 +200,7 @@ export function defaultsModule(defaults) {
     '  /* 构建生成（node build.mjs），不要手改：随包内联的默认资料。源头是 ' + Object.values(INLINE_SKILLS).join('、') + ' 与 模板/通用角色条目模板.*。 */',
     '  var modules = root.__ReaderIIModules = root.__ReaderIIModules || {};',
     '  modules.READER_BUILTIN_SKILLS = ' + jsLiteral(value.skills) + ';',
+    '  modules.SKILL_AUTHORING = ' + jsLiteral(inlineSkill('skill-authoring', read('knowledge/skill-authoring/SKILL.md'))) + ';',
     '  modules.READER_DEFAULT_ENTRY_TEMPLATE = ' + jsLiteral(value.template) + ';',
     "})(typeof globalThis !== 'undefined' ? globalThis : window);",
   ].join('\n');
@@ -204,7 +224,7 @@ export function generatedModules(version = JSON.parse(read('manifest.json')).ver
   const prompts = promptTemplates({ version });
   const value = {
     assets, packed, prompts,
-    code: { [ASSETS_MODULE]: assetsModule(packed, version), [PROMPTS_MODULE]: promptsModule(prompts.templates), [DEFAULTS_MODULE]: defaultsModule() },
+    code: { [ASSETS_MODULE]: assetsModule(packed, version), [PROMPTS_MODULE]: promptsModule(prompts.templates), [DEFAULTS_MODULE]: defaultsModule(), [EXPR_MODULE]: exprModule() },
   };
   generatedCache.set(version, value);
   return value;
@@ -218,6 +238,7 @@ export function bundle(files, generated) {
     if (GENERATED_MODULES.has(file)) {
       if (generated && typeof generated[file] === 'string') source = generated[file];
       else if (file === DEFAULTS_MODULE) source = defaultsModule();
+      else if (file === EXPR_MODULE) source = exprModule();
       else { code = code || generatedModules().code; source = code[file]; }
     } else source = read(file);
     syntax(source, file);

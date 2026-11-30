@@ -9,7 +9,8 @@
    *    getvar / getLocalVar / setLocalVar / getChatMessage / matchChatMessages，这里照提示词模板的语义实现。
    *  · 事件块 <READER_*_EVENT>：发给模型前从提示词里摘掉（CHAT_COMPLETION_PROMPT_READY / GENERATE_AFTER_COMBINE_PROMPTS）；
    *    显示时去掉。宿主卡没有在跑 MVU 时，<UpdateVariable> 也一样处理（那时它是我们让模型写的）。
-   *  · 来信 <dream>…</dream>：显示时换成 [data-reader-dream-slot] 插槽，由常驻壳挂成轻信。
+   *  · 来信 <dream=序号>…</dream>（旧版无序号的 <dream>…</dream>、漏写斜杠的闭合也认）：显示时换成 [data-reader-dream-slot] 插槽，
+   *    序号写在 data-reader-dream-expr 上，由常驻壳挂成轻信（每封信按自己的序号显示表情头像）。
    *    显示侧用酒馆的 MessageFormatter 钩子；没有这个钩子的旧版酒馆，才往全局正则里放两条内置正则。
    *  · 旧组件：alpha 版装过的世界书条目、主脚本、三条正则，发现了就停用或清掉（见 retireLegacy）。
    */
@@ -27,16 +28,20 @@
    * 文本在交到这里之前已经解析过主角名、失活了其余宏，所以世界书通道与最终请求的兜底拿到的是同一份，比对得上。
    */
   var DIRECTOR_SLOT = { id: 'reader_ii_director', template: 'director', position: 1, depth: 1 };
-  var SLOTS = PROMPTS.concat([DIRECTOR_SLOT]);
+
   var EVENT_RE = /<READER_(?:FP|TASK|ACTION)_EVENT>[\s\S]*?<\/READER_(?:FP|TASK|ACTION)_EVENT>/gi;
   var UPDATE_RE = /<UpdateVariable>[\s\S]*?<\/UpdateVariable>/gi;
-  var DREAM_RE = /<dream>「?((?:[^<]|<(?!dream\b|\/dream>))*?)」?<\/dream>/g;
-  var DREAM_SLOT = '<div data-reader-dream-slot="1" data-preserve-html="1"><div data-reader-dream-source>$1</div></div>';
+  /* 与上游 source/expr-catalog.js（ReaderExprCatalog.source）同一条：$1 表情序号（旧信为空，按 1 显示），$2 正文。 */
+  var DREAM_RE = /<dream(?:\s*=\s*(\d{1,3}))?\s*>「?((?:[^<]|<(?!\/?dream\b))*?)」?(?:<\/dream>|<dream>)/gi;
+  var DREAM_TAG = /<dream(?:\s*=|\s*>)/i;
+  var DREAM_SLOT = '<div data-reader-dream-slot="1" data-preserve-html="1" data-reader-dream-expr="$1"><div data-reader-dream-source>$2</div></div>';
+  /* 旧版扩展放进全局正则的内置来信正则：只认无序号的 <dream>。没改过的照这条认出来，就地换成新的。 */
+  var OLD_BUILTIN_DREAM = '/<dream>「?((?:[^<]|<(?!dream\\b|\\/dream>))*?)」?<\\/dream>/g';
   /* 只把最近这么多楼的来信挂成信纸（与原渲染正则的最大深度相同），更早的保持文字，免得一个长聊天里挂上百个 iframe。 */
   var DREAM_DEPTH = 10;
   var BUILTIN_REGEX = [
     { id: 'c4b7e0a2-5d19-4f3e-9a68-1e2f7b3c8d51', scriptName: 'Reader-II 事件隐藏（内置）', findRegex: '/<READER_(?:FP|TASK|ACTION)_EVENT>[\\s\\S]*?<\\/READER_(?:FP|TASK|ACTION)_EVENT>/gi', replaceString: '', markdownOnly: true, promptOnly: true, substituteRegex: 0, maxDepth: null },
-    { id: '6f1d9c3e-8a24-4b70-b5e7-3c9a0d4f2e86', scriptName: 'Reader-II 来信渲染（内置）', findRegex: '/<dream>「?((?:[^<]|<(?!dream\\b|\\/dream>))*?)」?<\\/dream>/g', replaceString: DREAM_SLOT, markdownOnly: true, promptOnly: false, substituteRegex: 2, maxDepth: DREAM_DEPTH }
+    { id: '6f1d9c3e-8a24-4b70-b5e7-3c9a0d4f2e86', scriptName: 'Reader-II 来信渲染（内置）', findRegex: '/<dream(?:\\s*=\\s*(\\d{1,3}))?\\s*>「?((?:[^<]|<(?!\\/?dream\\b))*?)」?(?:<\\/dream>|<dream>)/gi', replaceString: DREAM_SLOT, markdownOnly: true, promptOnly: false, substituteRegex: 2, maxDepth: DREAM_DEPTH }
   ];
   /* alpha 版的卡内组件（4.0.0-alpha.1 / .2 的「检查卡内组件」代装的）。 */
   var LEGACY = {
@@ -86,21 +91,41 @@
     var retired = Object.create(null);
     var placement = modules.readerPromptPlacement;
     var turn = null;
-    var directorProvider = null;
-    var directorTouched = false;   /* 旧式扩展提示词里放过导演简报：清理时才需要动它 */
+    var providers = new Map();
+    var touched = new Map();
+
+    function skills() { return host.ReaderII && host.ReaderII.skills; }
+    function hasHook(on) { var rt = skills(); return !!(rt && rt.hasHook && rt.hasHook(on)); }
+    function stripMarkers(text) { return modules.skillTurns ? modules.skillTurns.stripMarkers(text, 'prompt') : text; }
+    function hasMarkers() { return !!(modules.skillTurns && modules.skillTurns.hasMarkers('prompt')); }
+    function optionalOn(key) {
+      var provider = providers.get(key);
+      try { return !disposed && !!provider && provider.active() === true; } catch (error) { return false; }
+    }
+    function anyOptional() {
+      for (var key of providers.keys()) if (optionalOn(key)) return true;
+      return false;
+    }
+    function slotInfo(key) {
+      if (key === 'director') return DIRECTOR_SLOT;
+      return { id: 'reader_ii_skill_' + encodeURIComponent(key), template: key, position: 1, depth: 1 };
+    }
+    function skillHook(t, name, args) {
+      if (!current(t) || !hasHook(name)) return Promise.resolve();
+      if (!t.hooks[name]) {
+        t.hooks[name] = Promise.resolve().then(function () {
+          if (current(t)) return skills().dispatch(name, Object.assign({ type: t.type, turn: t }, args));
+        }).catch(function (error) { log.warn('[ReaderII] ' + name, error); });
+      }
+      return t.hooks[name];
+    }
 
     function context() { try { return env.context() || null; } catch (error) { return null; } }
     /* 延后做的事不该拖住进程（Node 里的测试）：定时器 unref。 */
     function later(task, ms) { var timer = setTimeout(task, ms); if (timer && typeof timer.unref === 'function') timer.unref(); return timer; }
     function enabled() { try { return !disposed && !!api && typeof api.isEnabled === 'function' && api.isEnabled() === true; } catch (error) { return false; } }
-    /* 导演槽位自己的开关：提供者说它在这个聊天里执导、且有东西可注入。 */
-    function directorOn() {
-      if (disposed || !directorProvider) return false;
-      try { return directorProvider.active() === true; } catch (error) { return false; }
-    }
-    /* 这一轮正文有没有我们要管的东西：读者的三段模板，或导演简报。 */
-    function engaged() { return enabled() || directorOn(); }
-    function slotOn(key) { return key === 'director' ? directorOn() : enabled(); }
+    function engaged() { return enabled() || anyOptional() || hasMarkers() || hasHook('before_generation') || hasHook('before_prompt'); }
+    function slotOn(key) { return PROMPTS.some(function (s) { return s.template === key; }) ? enabled() : optionalOn(key); }
     function coexisting() { try { return !!(api && typeof api.isCoexisting === 'function' && api.isCoexisting() === true); } catch (error) { return false; } }
     function hostHasMvu() { try { return !!(api && typeof api.hostMvu === 'function' && api.hostMvu()); } catch (error) { return false; } }
 
@@ -215,16 +240,17 @@
     }
 
     /* 渲染三份模板，返回 { core, rules, list }（没启用 Reader 的聊天里都是空串）；导演在执导时另带 director。 */
-    async function render(generationType) {
+    async function render(generationType, ownerTurn) {
       var output = { core: '', rules: '', list: '' };
       await renderStory(output, generationType);
-      if (directorOn()) {
+      if (ownerTurn) await skillHook(ownerTurn, 'before_generation');
+      for (var entry of providers) {
+        var key = entry[0], provider = entry[1];
+        if (!optionalOn(key)) continue;
         try {
-          var brief = String(await directorProvider.brief(generationType) || '').trim();
-          if (brief && directorOn()) output.director = brief;
-        } catch (error) {
-          log.error('[ReaderII] 导演简报读取失败', error);
-        }
+          var brief = String(await provider.brief(generationType, ownerTurn) || '').trim();
+          if (brief && providers.get(key) === provider && optionalOn(key)) output[key] = brief;
+        } catch (error) { log.error('[ReaderII] ' + key, error); }
       }
       return output;
     }
@@ -285,13 +311,15 @@
         var defer = canPlaceInChat && p.position !== 0 && p.position !== 4;
         setPrompt(item.id, p.enabled && p.position !== 7 && !defer ? output[item.template] : '', legacyPosition(p), p.depth, p.role);
       });
-      /* 导演简报：有内容才放；之前放过的，这次没有内容也要清掉。别的时候不碰这个编号。 */
-      var d = config[DIRECTOR_SLOT.template];
-      var brief = d && d.enabled && d.position !== 7 && !(canPlaceInChat && d.position !== 0 && d.position !== 4) ? output[DIRECTOR_SLOT.template] || '' : '';
-      if (d && (brief || directorTouched)) {
-        setPrompt(DIRECTOR_SLOT.id, brief, legacyPosition(d), d.depth, d.role);
-        directorTouched = !!brief;
-      }
+      providers.forEach(function (_provider, key) {
+        var slot = slotInfo(key), d = config[key];
+        var brief = d && d.enabled && d.position !== 7 && !(canPlaceInChat && d.position !== 0 && d.position !== 4) ? output[key] || '' : '';
+        if (d && (brief || touched.has(key))) {
+          setPrompt(slot.id, brief, legacyPosition(d), d.depth, d.role);
+          if (brief) touched.set(key, slot);
+          else touched.delete(key);
+        }
+      });
     }
 
     async function inject() {
@@ -308,10 +336,8 @@
 
     function clearExtensionPrompts() {
       PROMPTS.forEach(function (item) { setPrompt(item.id, '', item.position, item.depth); });
-      if (directorTouched) {
-        setPrompt(DIRECTOR_SLOT.id, '', DIRECTOR_SLOT.position, DIRECTOR_SLOT.depth);
-        directorTouched = false;
-      }
+      touched.forEach(function (slot) { setPrompt(slot.id, '', slot.position, slot.depth); });
+      touched.clear();
     }
 
     /*
@@ -320,7 +346,7 @@
      * 导演还在执导时只撤掉读者的三段，这一轮的导演简报照常注入。
      */
     function yieldStory() {
-      if (!directorOn()) { clear(); return; }
+      if (!anyOptional() && !hasHook('before_generation') && !hasHook('before_prompt') && !hasMarkers()) { clear(); return; }
       PROMPTS.forEach(function (item) { setPrompt(item.id, '', item.position, item.depth); });
       /* 已经渲染好的内容里可能带着读者的三段：丢掉，下一步按现在的开关重新渲染。 */
       if (turn) turn.pending = turn.output = null;
@@ -349,7 +375,8 @@
       if (!enabled() || typeof text !== 'string' || !text) return text;
       if (meta && (meta.isUser || meta.isReasoning)) return text;
       var output = stripForPrompt(text);
-      if (output.indexOf('<dream>') >= 0 && depthOf(meta && meta.messageId) <= DREAM_DEPTH) output = output.replace(DREAM_RE, DREAM_SLOT);
+      /* 带序号的 <dream=2> 也要认：只查 indexOf('<dream>') 会把新格式的信整条跳过。 */
+      if (DREAM_TAG.test(output) && depthOf(meta && meta.messageId) <= DREAM_DEPTH) output = output.replace(DREAM_RE, DREAM_SLOT);
       return output;
     }
 
@@ -391,6 +418,15 @@
       var ids = list.map(function (item) { return item && item.id; });
       if (LEGACY.regexIds.some(function (id) { return ids.indexOf(id) >= 0; })) return true;
       var added = false;
+      /* 先前版本放进来的内置来信正则不认 <dream=序号>：没改过的（findRegex 仍是旧的那条）就地升级成新的。 */
+      BUILTIN_REGEX.forEach(function (item) {
+        list.forEach(function (rule) {
+          if (!rule || rule.id !== item.id || rule.findRegex !== OLD_BUILTIN_DREAM) return;
+          rule.findRegex = item.findRegex;
+          rule.replaceString = item.replaceString;
+          added = true;
+        });
+      });
       BUILTIN_REGEX.forEach(function (item) {
         if (ids.indexOf(item.id) >= 0) return;
         list.push({ id: item.id, scriptName: item.scriptName, findRegex: item.findRegex, replaceString: item.replaceString, trimStrings: [], placement: [2],
@@ -477,7 +513,7 @@
           for (var cursor = list.length - 1; cursor >= 0; cursor -= 1) {
             var script = list[cursor];
             if (!script || removable.indexOf(script.id) < 0) continue;
-            if (/READER_\(\?:FP\|TASK\|ACTION\)_EVENT|<dream>/.test(String(script.findRegex || ''))) list.splice(cursor, 1);
+            if (/READER_\(\?:FP\|TASK\|ACTION\)_EVENT|<dream>|<dream\(\?:/.test(String(script.findRegex || ''))) list.splice(cursor, 1);
           }
           if (list.length !== before) {
             done.push('清掉了 ' + (before - list.length) + ' 条已不需要的 Reader-II 正则');
@@ -524,14 +560,14 @@
       if (remove) stops.push(remove);
     }
 
-    function isStory(type) { return !type || ['normal', 'regenerate', 'swipe', 'continue', 'group_chat', 'group'].indexOf(type) >= 0; }
+    function isStory(type) { return modules.isSkillStoryType ? modules.isSkillStoryType(type) : !type || ['normal', 'regenerate', 'swipe', 'continue', 'group_chat', 'group'].indexOf(type) >= 0; }
     function current(t) { return t && t === turn && !t.auxiliary.length && engaged() && t.key === kit.chatKey(); }
 
     // Cache only inside this generation. ST deletes the old floor / adds the new user message
     // between GENERATION_AFTER_COMMANDS and the actual world-info scan.
     async function contents(t) {
       if (!t.pending) {
-        var request = render(t.type).then(function (out) {
+        var request = render(t.type, t).then(function (out) {
           if (t.pending === request) t.output = out;
           return out;
         });
@@ -702,7 +738,7 @@
     }
     function absent(t, output, text) {
       var delivered = normalized(text);
-      return SLOTS.map(function (slot) {
+      return PROMPTS.concat(Array.from(providers.keys(), slotInfo)).map(function (slot) {
         var block = output[slot.template];
         var p = t.config[slot.template];
         /* 各槽位看各自的开关：这一轮中途停用了 Reader、而导演还在执导时，不把读者的三段补回去（反过来也一样）。 */
@@ -824,20 +860,36 @@
         return ensureRequest(data, 'messages', false);
       }
     }
+    function startTurn(type) {
+      var t = turn = { key: kit.chatKey(), hooks: Object.create(null), type: type || 'normal', config: placement.placements(context()),
+        listeners: [], auxiliary: [], auxiliaryEnds: 0, legacy: !hasEvent('WORLDINFO_ENTRIES_LOADED') };
+      // A newly selected preset can install its own makeLast handlers after startup.
+      t.listeners = [subscribe('GENERATE_AFTER_DATA', onGenerateData, true),
+        subscribe('CHAT_COMPLETION_SETTINGS_READY', onSettingsReady, true)].filter(Boolean);
+      return t;
+    }
+
+    async function intercept(chat, contextSize, abort, type) {
+      if (!isStory(type) || !engaged() || !Array.isArray(chat)) return;
+      // 懒加载首次启动时，宿主可能已经发过 AFTER_COMMANDS。
+      var t = turn || startTurn(type);
+      if (!current(t) || t.type !== (type || 'normal')) return;
+      if (hasMarkers()) chat.forEach(function (msg) {
+        if (msg && typeof msg.mes === 'string') msg.mes = stripMarkers(msg.mes);
+      });
+      return skillHook(t, 'before_prompt', { chat: chat, contextSize: contextSize, abort: abort });
+    }
     listen('GENERATION_STARTED', function (type, _options, dryRun) { pauseForAuxiliary(type, dryRun, true); });
     listen('GENERATION_AFTER_COMMANDS', async function (type, _options, dryRun) {
       if (pauseForAuxiliary(type, dryRun, false) || dryRun) return;
       clear();
       if (!isStory(type) || !engaged()) return;
-      var t = turn = { key: kit.chatKey(), type: type || 'normal', config: placement.placements(context()),
-        listeners: [], auxiliary: [], auxiliaryEnds: 0, legacy: !hasEvent('WORLDINFO_ENTRIES_LOADED') };
-      // A newly selected preset can install its own makeLast handlers after startup.
-      t.listeners = [subscribe('GENERATE_AFTER_DATA', onGenerateData, true),
-        subscribe('CHAT_COMPLETION_SETTINGS_READY', onSettingsReady, true)].filter(Boolean);
+      var t = startTurn(type);
       if (t.legacy) {
         var chat = (context() || {}).chat || [];
         var awaitingDeletion = type === 'regenerate' && hasEvent('MESSAGE_DELETED') && chat.length && !chat[chat.length - 1].is_user;
-        if (!awaitingDeletion) await refreshLegacy();
+        var awaitingInput = hasHook('before_generation') && (!type || type === 'normal') && hasEvent('MESSAGE_SENT');
+        if (!awaitingDeletion && !awaitingInput) await refreshLegacy();
       }
     }, true);
     // ST writes the user's input or deletes the rejected answer after AFTER_COMMANDS.
@@ -868,21 +920,27 @@
       if (!data || !Array.isArray(data.chat)) return;
       /* 事件块的清理只属于读者；导演单独执导时（卡没启用 Reader）只做最后的防吞槽兜底。 */
       var story = enabled();
-      if (!story && !directorOn()) return;
+      if (!engaged()) return;
       finishLegacyPreview(data.dryRun);
-      if (story) data.chat.forEach(function (message) {
+      var strip = hasMarkers() && !!current(turn) && !data.dryRun;
+      function clean(value) {
+        var text = story ? cleanHistory(value) : value;
+        return strip ? stripMarkers(text) : text;
+      }
+      if (story || strip) data.chat.forEach(function (message) {
         if (!message || message.role === 'tool' || message.role === 'function') return;
-        if (typeof message.content === 'string') message.content = cleanHistory(message.content);
-        else if (Array.isArray(message.content)) message.content.forEach(function (part) { if (part && typeof part.text === 'string') part.text = cleanHistory(part.text); });
+        if (typeof message.content === 'string') message.content = clean(message.content);
+        else if (Array.isArray(message.content)) message.content.forEach(function (part) { if (part && typeof part.text === 'string') part.text = clean(part.text); });
       });
       if (!hasEvent('GENERATE_AFTER_DATA') && !hasEvent('CHAT_COMPLETION_SETTINGS_READY')) return ensureRequest(data, 'chat', data.dryRun);
     });
     listen('GENERATE_AFTER_COMBINE_PROMPTS', function (data) {
       if (!data || typeof data.prompt !== 'string') return;
       var story = enabled();
-      if (!story && !directorOn()) return;
+      if (!engaged()) return;
       finishLegacyPreview(data.dryRun);
       if (story) data.prompt = cleanHistory(data.prompt);
+      if (hasMarkers() && current(turn) && !data.dryRun) data.prompt = stripMarkers(data.prompt);
       if (!hasEvent('GENERATE_AFTER_DATA')) return ensureRequest(data, 'prompt', data.dryRun);
     });
 
@@ -913,19 +971,20 @@
       inject: inject,
       clear: clear,
       yieldStory: yieldStory,
-      /*
-       * 登记可选槽位的提供者。目前只有 'director'：{ active() → 布尔（同步、便宜）, brief(generationType) → 文本或 Promise }。
-       * 传 null 取消登记。返回是否登记成功。
-       */
-      registerSlot: function (name, provider) {
-        if (name !== DIRECTOR_SLOT.template) return false;
-        var valid = provider && typeof provider.active === 'function' && typeof provider.brief === 'function';
-        directorProvider = valid ? provider : null;
-        if (!valid && directorTouched) {
-          setPrompt(DIRECTOR_SLOT.id, '', DIRECTOR_SLOT.position, DIRECTOR_SLOT.depth);
-          directorTouched = false;
+      intercept: intercept,
+      registerSlot: function (key, provider) {
+        if (!/^[a-z0-9][a-z0-9_.\/-]*$/i.test(key) || PROMPTS.some(function (s) { return s.template === key; })) return false;
+        if (!provider || typeof provider.active !== 'function' || typeof provider.brief !== 'function') {
+          var slot = touched.get(key);
+          if (slot) setPrompt(slot.id, '', slot.position, slot.depth);
+          touched.delete(key);
+          providers.delete(key);
+          placement.unregister(key);
+          return false;
         }
-        return !!valid;
+        if (!placement.register(key, provider)) return false;
+        providers.set(key, provider);
+        return true;
       },
       stripForPrompt: stripForPrompt,
       formatForDisplay: formatForDisplay,
@@ -933,6 +992,7 @@
       usesFormatter: formatter,
       dispose: function () {
         disposed = true;
+        providers.forEach(function (_provider, key) { placement.unregister(key); });
         clearTimeout(saveTimer);
         clear();
         stops.splice(0).forEach(function (stop) { try { stop(); } catch (error) { /* ignore */ } });

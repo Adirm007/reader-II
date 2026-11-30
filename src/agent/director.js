@@ -71,12 +71,13 @@
     var vfs = deps.vfs, registry = deps.registry, skills = deps.skills, connectors = deps.connectors, jobs = deps.jobs;
     var wb = modules.createDirectorWorldbook(env, kit, llm, { vfs: vfs, permissions: deps.permissions, journal: deps.journal });
     var debounceMs = deps.debounceMs >= 0 ? deps.debounceMs : DEBOUNCE_MS;
+    /* Skill 运行时给导演的接线（boot 传入）：收楼后巡检由它调度，简报槽位由它登记。 */
+    var hooks = deps.hooks || null;
 
     var listeners = [], subscriptions = [], disposed = false;
     var session = makeSession(null);
     var work = null;               /* 正在干的活：{ kind, key, controller, job, reason } */
     var generatingAt = 0;          /* 酒馆正在生成（任何类型）的起始时间；0 = 没在生成 */
-    var patrolTimer = null;
     var slotOwner = null;          /* 已经登记过槽位的那个提示词模块 */
     var skillCache = Object.create(null);   /* 角色（planner / patrol）→ { text, source }；两份各记各的 */
     var skillStamp = Object.create(null);   /* 角色 → 这一份被作废过几次（读的途中又被改了，就不把旧的记进缓存） */
@@ -405,8 +406,8 @@
       var chat = kit.rawChat();
       var last = chat.length ? chat[chat.length - 1] : null;
       var mark = last ? str(last.mes) : '';
-      if (viewCache && viewCache.chat === chat && viewCache.length === chat.length && viewCache.mark === mark) return viewCache.view;
-      viewCache = { chat: chat, length: chat.length, mark: mark, view: core.createChatView(chat, kit.cleanText) };
+      if (viewCache && viewCache.chat === chat && viewCache.length === chat.length && viewCache.mark === mark && viewCache.revision === modules.skillTurns.markerRevision()) return viewCache.view;
+      viewCache = { chat: chat, length: chat.length, mark: mark, revision: modules.skillTurns.markerRevision(), view: core.createChatView(chat, kit.cleanText) };
       return viewCache.view;
     }
 
@@ -823,276 +824,20 @@
       return { mode: 'text', via: '', key: key, reason: reason, fallback: true };
     }
 
-    function flattenForText(messages) {
-      var output = [];
-      messages.forEach(function (msg) {
-        if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
-          var blocks = msg.tool_calls.map(function (call) {
-            var parsed = protocol.nativeArgs(call.function && call.function.arguments);
-            return protocol.callBlock(call.function && call.function.name || '?', parsed.args || {});
-          });
-          output.push({ role: 'assistant', content: (msg.content ? msg.content + '\n' : '') + blocks.join('\n') });
-        } else if (msg.role === 'tool') {
-          var block = protocol.resultBlock(msg.toolName || 'tool', msg.toolStatus || 'ok', msg.content);
-          var last = output[output.length - 1];
-          if (last && last.role === 'user' && last.toolResult) last.content += '\n' + block;
-          else output.push({ role: 'user', content: block, toolResult: true });
-        } else if (msg.role === 'user') {
-          var prev = output[output.length - 1];
-          if (prev && prev.role === 'user') {
-            prev.content = str(prev.content) + '\n\n---\n\n' + str(msg.content);
-            if (msg.userNote) prev.userNote = true;
-          } else {
-            output.push(Object.assign({}, msg));
-          }
-        } else {
-          output.push(Object.assign({}, msg));
-        }
-      });
-      return output;
-    }
-
-    function plainMessages(messages) {
-      return messages.map(function (msg) { return { role: msg.role === 'tool' ? 'user' : msg.role, content: str(msg.content) }; });
-    }
-
-    function cleanTraceMessage(msg) {
-      var out = { role: msg.role, content: str(msg.content) };
-      if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
-        out.tool_calls = modules.clone(msg.tool_calls);
-        if (typeof msg.reasoning_content === 'string' && msg.reasoning_content) out.reasoning_content = msg.reasoning_content;
-      } else if (msg.role === 'tool') {
-        out.tool_call_id = str(msg.tool_call_id);
-        out.toolResult = true;
-        if (msg.toolName) out.toolName = str(msg.toolName);
-        if (msg.toolStatus) out.toolStatus = str(msg.toolStatus);
-      } else if (msg.toolResult) {
-        out.toolResult = true;
-      }
-      if (msg.userNote) out.userNote = true;
-      if (msg.compressed) out.compressed = true;
-      return out;
-    }
-
-    /*
-     * 断点消息序列合法性清洗：
-     * - 剔除 system（始终由 runDirectorAgent 按当前 Skill/偏好/协议动态组装在 [0]）。
-     * - 丢弃任何未闭合的 assistant(tool_calls)（缺少全部对应 tool 回复）或孤立的 role: 'tool'。
-     */
-    function sanitizeCheckpointMessages(list) {
-      var src = (Array.isArray(list) ? list : []).filter(function (item) {
-        return modules.isObject(item) && ['user', 'assistant', 'tool'].indexOf(item.role) >= 0;
-      });
-      var out = [];
-      for (var i = 0; i < src.length; i += 1) {
-        var cur = src[i];
-        if (cur.role === 'tool') continue; /* 孤立 tool 消息直接跳过 */
-        if (cur.role === 'assistant' && Array.isArray(cur.tool_calls) && cur.tool_calls.length) {
-          var needIds = cur.tool_calls.map(function (tc) { return str(tc && tc.id); }).filter(Boolean);
-          var replies = [];
-          var j = i + 1;
-          while (j < src.length && src[j].role === 'tool') {
-            replies.push(src[j]);
-            j += 1;
-          }
-          var got = Object.create(null);
-          replies.forEach(function (r) { if (r.tool_call_id) got[str(r.tool_call_id)] = true; });
-          var complete = needIds.length > 0 && needIds.every(function (id) { return got[id]; });
-          if (complete) {
-            out.push(cleanTraceMessage(cur));
-            replies.forEach(function (r) { out.push(cleanTraceMessage(r)); });
-          }
-          i = j - 1;
-          continue;
-        }
-        out.push(cleanTraceMessage(cur));
-      }
-      return out;
-    }
-
-    /*
-     * 统一消息序列规范化（加载断点、插话、发送请求前共用）：
-     * - 去除孤立 tool 与未闭合 tool_calls；
-     * - 合并因清理或异常产生的相邻 user 消息及相邻普通 assistant 消息；
-     * - 保证普通 assistant 消息非空；
-     * - 文本模式下自动扁平化并消除 tool → user 相邻冲突。
-     */
+    var loop = modules.agentLoop;
+    var plainMessages = loop.plainMessages,
+        cleanTraceMessage = loop.cleanTraceMessage,
+        sanitizeCheckpointMessages = loop.sanitizeCheckpointMessages,
+        appendUserTurn = loop.appendUserTurn,
+        echoedCallMessage = loop.echoedCallMessage;
     function normalizeConversationMessages(list, mode) {
-      var cleaned = sanitizeCheckpointMessages(list);
-      if (mode === 'text') cleaned = flattenForText(cleaned);
-      var merged = [];
-      for (var i = 0; i < cleaned.length; i += 1) {
-        var cur = cleanTraceMessage(cleaned[i]);
-        var hasCalls = cur.role === 'assistant' && Array.isArray(cur.tool_calls) && cur.tool_calls.length > 0;
-        if (cur.role === 'assistant' && !hasCalls && !cur.content.trim()) {
-          cur.content = '（继续）';
-        }
-        var prev = merged[merged.length - 1];
-        if (cur.role === 'user' && prev && prev.role === 'user') {
-          prev.content = str(prev.content) + '\n\n---\n\n' + str(cur.content);
-          if (cur.userNote) prev.userNote = true;
-          if (!cur.toolResult) prev.toolResult = false;
-          continue;
-        }
-        if (cur.role === 'assistant' && !hasCalls && prev && prev.role === 'assistant' && !(Array.isArray(prev.tool_calls) && prev.tool_calls.length)) {
-          prev.content = str(prev.content) + '\n\n' + str(cur.content);
-          continue;
-        }
-        merged.push(cur);
-      }
-      return merged;
+      return loop.normalizeConversationMessages(list, mode, '（继续）');
     }
 
     /*
-     * 向会话末尾安全追加用户消息（插话、自动质检打回或系统收尾提示）：
-     * - 末尾已是 user 时合并，杜绝相邻两条 user；
-     * - protect !== false 时标记 userNote，保护用户插话与打回反馈不被压缩截断。
-     */
-    function appendUserTurn(messages, text, protect) {
-      var content = str(text).trim();
-      if (!content) return messages;
-      var keepNote = protect !== false;
-      var last = messages[messages.length - 1];
-      if (last && last.role === 'user') {
-        last.content = str(last.content) + '\n\n---\n\n' + content;
-        if (keepNote) last.userNote = true;
-      } else {
-        var entryMsg = { role: 'user', content: content };
-        if (keepNote) entryMsg.userNote = true;
-        messages.push(entryMsg);
-      }
-      return messages;
-    }
-
-    /*
-     * 原生调用写回历史前的清洗：参数不是合法 JSON 的调用（多半被长度截断）把 arguments 换成 "{}"。
-     * 这条调用的结果本来就是「参数不合法，请重发」；把半截 JSON 原样发回上游，严格的接口会因此拒收整段历史，
-     * 而那类 400 又容易被当成「不支持原生工具」触发降级。
-     */
-    function echoedCallMessage(message, calls) {
-      var out = Object.assign({}, message);
-      if (!Array.isArray(out.tool_calls)) return out;
-      var bad = Object.create(null);
-      (calls || []).forEach(function (call) { if (call && call.malformed && call.id) bad[call.id] = true; });
-      out.tool_calls = out.tool_calls.map(function (tc) {
-        if (!tc || !bad[tc.id] || !modules.isObject(tc.function)) return tc;
-        return Object.assign({}, tc, { function: Object.assign({}, tc.function, { arguments: '{}' }) });
-      });
-      return out;
-    }
-
-    function estimateDirectorRequest(messages, tools, mode, sizer) {
-      var toolSize = mode === 'native' && protocol ? sizer.tools(tools, protocol.toolSchema) : 0;
-      return sizer.messages(messages, toolSize ? toolSize + 16 : 8);
-    }
-
-    /*
-     * 上下文超限滞回压缩：
-     * - 正常未超窗时一字不动以吃满前缀缓存；
-     * - 超窗时一次性压缩到 70% 目标预算（滞回），避免随后每轮都改写中段破坏前缀缓存；
-     * - 优先折叠已被打回重写的历史整稿（最大头），其次截短较早工具结果并标记 compressed: true（绝不截断 userNote），
-     *   仍超目标时整组折叠最早工具批次（绝不留孤立 tool，绝不制造相邻 user）。
-     */
-    function fitDirectorContext(messages, tools, mode, windowSize, maxTokens, sizer, job) {
-      var win = Math.max(4096, Number(windowSize) || 32768);
-      var outCap = Math.min(maxTokens, Math.max(512, Math.floor(win / 3)));
-      var reserve = Math.max(128, Math.ceil(win * 0.04));
-      var inputBudget = Math.max(1024, win - outCap - reserve);
-      if (estimateDirectorRequest(messages, tools, mode, sizer) <= inputBudget) return { messages: messages, maxTokens: outCap, changed: false };
-
-      var baseUsed = estimateDirectorRequest(messages.slice(0, 2), tools, mode, sizer);
-      var targetBudget = Math.min(inputBudget, Math.max(baseUsed + 1024, Math.floor(inputBudget * 0.7)));
-      var next = messages.map(function (item) { return Object.assign({}, item); });
-      var changed = false;
-
-      /* 1. 优先折叠已被打回重写的旧草稿（后面紧跟「自动质检打回」提示，且非最后两条消息）。 */
-      var foldedDrafts = 0;
-      for (var d = 2; d < next.length - 2; d += 1) {
-        var m = next[d], afterM = next[d + 1];
-        if (m.role === 'assistant' && !(Array.isArray(m.tool_calls) && m.tool_calls.length) && !m.compressed
-          && str(m.content).length > 800 && afterM && afterM.role === 'user' && str(afterM.content).indexOf('自动质检打回') >= 0) {
-          m.content = '（此前提交的一版草稿因质检未通过已被打回重写，具体问题见下方打回清单；本轮请直接基于最新要求输出完整合规稿件。）';
-          m.compressed = true;
-          foldedDrafts += 1;
-          changed = true;
-          if (estimateDirectorRequest(next, tools, mode, sizer) <= targetBudget) break;
-        }
-      }
-      if (foldedDrafts && job) job.log('上下文接近上限，已折叠 ' + foldedDrafts + ' 版被打回的旧草稿');
-      if (estimateDirectorRequest(next, tools, mode, sizer) <= targetBudget) return { messages: next, maxTokens: outCap, changed: changed };
-
-      /* 2. 截短倒数 4 条之前的较早工具结果，并显式打标 compressed: true 防止续传回填进 seen 缓存。 */
-      var toolIndices = [];
-      for (var i = 2; i < next.length; i += 1) {
-        if ((next[i].role === 'tool' || next[i].toolResult) && !next[i].userNote) toolIndices.push(i);
-      }
-      var keepTail = Math.max(0, toolIndices.length - 4);
-      var trimmed = false;
-      for (var k = 0; k < keepTail; k += 1) {
-        var idx = toolIndices[k];
-        if (!next[idx].compressed && str(next[idx].content).length > 420) {
-          next[idx].content = str(next[idx].content).slice(0, 320) + '\n…（较早的查阅结果已压缩以节省上下文，必要时可再次 read 获取全文）';
-          next[idx].compressed = true;
-          trimmed = true;
-          changed = true;
-          if (estimateDirectorRequest(next, tools, mode, sizer) <= targetBudget) break;
-        }
-      }
-      if (trimmed && job) job.log('上下文接近窗口上限，已压缩较早的查阅结果');
-      if (estimateDirectorRequest(next, tools, mode, sizer) <= inputBudget) return { messages: next, maxTokens: outCap, changed: changed };
-
-      /* 3. 仍超过硬上限 inputBudget 才破坏性整批折叠最老的工具交互（从第 2 条之后找，保住 System、初始目录地图与 userNote）。 */
-      var collapsed = false;
-      for (var guard = 0; guard < 32 && estimateDirectorRequest(next, tools, mode, sizer) > inputBudget; guard += 1) {
-        var start = -1, end = -1, summary = '';
-        for (var p = 2; p < next.length - 2; p += 1) {
-          var cur = next[p];
-          if (cur.role === 'assistant' && Array.isArray(cur.tool_calls) && cur.tool_calls.length) {
-            var stop = p + 1;
-            while (stop < next.length && next[stop].role === 'tool') stop += 1;
-            if (stop < next.length) {
-              start = p; end = stop;
-              summary = cur.tool_calls.map(function (c) { return c.function && c.function.name || 'tool'; }).join('、');
-              break;
-            }
-          } else if (cur.role === 'assistant' && next[p + 1] && next[p + 1].role === 'user' && next[p + 1].toolResult && !next[p + 1].userNote) {
-            if (p + 2 < next.length) {
-              start = p; end = p + 2;
-              summary = '文本只读工具查阅';
-              break;
-            }
-          }
-        }
-        if (start < 0) break;
-        var after = next[end];
-        /* 折叠掉的那一轮里有写草稿的调用：说清楚工作台里的内容不受影响，免得模型以为写过的都没了。 */
-        var label = /draft_/.test(summary) ? '（已折叠一轮较早的工具调用：' + summary + '；草稿工作台里的内容不受影响，需要时用 draft_read 查看）'
-          : '（已折叠一轮较早的只读查阅：' + summary + '）';
-        var replacement = after && after.role === 'user'
-          ? [{ role: 'assistant', content: label, compressed: true }]
-          : [
-              { role: 'assistant', content: label, compressed: true },
-              { role: 'user', content: '（请继续基于上下文已有资料推进当前编纲任务。）' }
-            ];
-        next.splice.apply(next, [start, end - start].concat(replacement));
-        collapsed = true;
-        changed = true;
-      }
-      if (collapsed && job) job.log('已折叠早期探索记录以适配模型上下文窗口');
-      var finalUsed = estimateDirectorRequest(next, tools, mode, sizer);
-      if (finalUsed > inputBudget) {
-        var remaining = win - reserve - finalUsed;
-        if (remaining >= 256) outCap = Math.min(outCap, remaining);
-      }
-      return { messages: next, maxTokens: outCap, changed: changed };
-    }
-
-    var CANT_READ_CLAIM = /(?:我|当前(?:对话|环境|模式|状态)?)(?:目前|现在|暂时)?(?:无法|不能|看不了|看不到|没有权限|没有工具|无权)(?:直接)?(?:查看|读取|访问|查阅|获取).{0,24}(?:世界书|变量|原文|历史|楼层|结构|工具)/;
-    var SEQUENCE_ERROR_RE = /tool_use_id|tool_result|must be a response to a preceeding|preceding message|function call turn|turn order|expected.*role|alternate.*user.*assistant|missing.*tool_result|without.*tool_calls/i;
-    var CONTEXT_OVERFLOW_RE = /context_(?:length|window)_exceeded|context (?:window|limit)|maximum context length|maximum number of tokens|too many tokens|prompt is too long|输入超过.{0,8}上下文/i;
-
-    /*
-     * 总导演 Agent 工具循环（单会话编纲、实时插话、自动自检打回、L2 结构重构共用）。
+     * 总导演 Agent 工具循环（单会话编纲、实时插话、自动自检打回、L2 结构重构共用）。循环本身在 agent-loop.js（runAgentLoop），
+     * 与 Skill 的 agent 步骤共用；这里只交给它导演自己的东西：System 构造器、只读工具白名单与草稿工具、DRAFT_SLOTS 工作台、
+     * 协议选择与降级记忆、任务牌与流式进度、以及给模型看的每一句话（逐字节沿用原文）。
      * - 独立锁与独立历史：不占主助手锁，不写入夜梦私聊历史。
      * - 双级中止（任务级取消 vs 单请求插话打断）与 inbox 实时插话队列：插话仅打断在途模型请求，不截断本地工具。
      * - 酒馆与工作区资产严格只读白名单，零确认弹窗；另有一个只属于当前草稿的私有工作台（draft_* 四个工具）。
@@ -1111,110 +856,13 @@
       var kind = space && space.kind === 'restructure' ? 'restructure' : 'plan';
       var pending = options.partial && typeof options.partial.get === 'function' && typeof options.partial.set === 'function' ? options.partial : null;
       var tools = directorTools().concat(space ? draftToolSpecs() : []);
-      var toolsByName = Object.create(null);
-      tools.forEach(function (def) { toolsByName[def.name] = def; });
-      var toolNames = tools.map(function (def) { return def.name; });
       var mounts = safeMounts();
       var proto = pickDirectorProtocol(cfg.toolProtocol, options.preferredProtocol, options.preferredProtocolKey, options.preferredProtocolFallback);
-      if (job && cfg.toolProtocol === 'native' && proto.mode === 'text' && proto.reason) job.log(proto.reason);
-      var makeSystem = function (mode) {
-        return core.buildPlannerSystem(options.skillText, options.preferences, options.userName, { toolMode: mode, tools: tools, mounts: mounts, draftKind: space ? kind : '' });
-      };
-      var bodyMsgs = normalizeConversationMessages(options.baseMessages.slice(1), proto.mode);
-      var messages = [{ role: 'system', content: makeSystem(proto.mode) }].concat(bodyMsgs);
-      var sizer = kernel.createSizer();
-      var windowSize = Number(options.modelWindow) > 0 ? Number(options.modelWindow) : 32768;
-      var rounds = Math.max(0, Math.trunc(Number(options.initialRounds) || 0));
-      var stepRounds = Math.max(0, Math.trunc(Number(options.initialStepRounds) || 0));
-      var toolCount = Math.max(0, Math.trunc(Number(options.initialToolCalls) || 0));
-      var draftOps = Math.max(0, Math.trunc(Number(options.initialDraftOps) || 0));
-      var localRounds = 0, forced = '', finalTries = 0, nudged = false, retryWindow = 0, seqRetried = false;
-      /* 工具轮数用完时，工作台里已经有稿子：再给几轮只限 draft_* 的收尾（grace 是剩下的轮数；null = 还没进收尾）。 */
-      var GRACE_ROUNDS = Math.min(6, Math.max(3, Math.ceil(cfg.maxSteps / 4)));
-      var grace = null;
-      /* 断流抢救之后自动接着写，一次会话最多一次；再断就停下来留着断点。 */
-      var autoContinues = 0;
-      var lastCheck = null;
-      var seen = Object.create(null);
-      var lastIdleBatch = '', idleRepeats = 0, idleStreak = 0;
-      var streamSerial = 0, streamEmitAt = 0;
+      var streamEmitAt = 0;
 
-      function ws() { return space ? space.get() : null; }
-      function hasDraft() { return !!space && core.workspaceHasContent(ws()); }
-      function hasOutline() { return !!space && !!core.workspaceOutline(ws()).trim(); }
-      /* 草稿改过之后，之前 draft_read 的结果都过期了：不能再让模型「复用已读」。 */
-      function forgetDraftReads() {
-        Object.keys(seen).forEach(function (key) { if (key.indexOf('draft_read:') === 0) delete seen[key]; });
-        lastCheck = null;
-      }
-
-      function rebuildSeenFromMessages() {
-        seen = Object.create(null);
-        for (var si = 1; si < messages.length; si += 1) {
-          var sm = messages[si];
-          if (sm.role === 'assistant' && Array.isArray(sm.tool_calls)) {
-            var byId = Object.create(null);
-            sm.tool_calls.forEach(function (tc) {
-              var n = tc && tc.function && str(tc.function.name).trim();
-              var def = n && toolsByName[n];
-              /* 草稿工具的旧结果不从历史里回填：草稿之后可能又改过，续传后让模型重新 draft_read。 */
-              if (!def || def.draft) return;
-              var parsedArg = protocol.nativeArgs(tc.function.arguments);
-              if (parsedArg.error) return;
-              var coercedArg = protocol.coerce(def, parsedArg.args || {});
-              if (!coercedArg.error) byId[tc.id] = def.name + ':' + JSON.stringify(coercedArg.args);
-            });
-            for (var sj = si + 1; sj < messages.length && messages[sj].role === 'tool'; sj += 1) {
-              var tm = messages[sj];
-              var sig = byId[tm.tool_call_id];
-              /* 被压缩过的旧工具结果绝不回填进 seen，确保模型按提示重新 read 时能拿到全文。 */
-              if (sig && !tm.compressed && tm.toolStatus !== 'error' && tm.toolStatus !== 'denied') {
-                seen[sig] = { content: str(tm.content), inContext: true };
-              }
-            }
-          }
-        }
-      }
-      rebuildSeenFromMessages();
-
-      function snapshotMessages() {
-        return messages.slice(1).map(cleanTraceMessage);
-      }
-
-      /* 把会话落成断点（草稿工作台与半稿都在草稿对象上，一起写进去）。它「此刻在做什么」由调用方（编纲 / 重构）自己记。 */
-      async function checkpoint() {
-        if (typeof options.onCheckpoint !== 'function') return;
-        await options.onCheckpoint({
-          messages: snapshotMessages(),
-          protocol: proto.mode,
-          protocolKey: proto.key,
-          protocolFallback: proto.fallback === true,
-          rounds: rounds,
-          stepRounds: stepRounds,
-          toolCalls: toolCount,
-          draftOps: draftOps
-        });
-      }
-
-      function result(text) {
-        return { text: str(text), protocol: proto.mode, protocolKey: proto.key, protocolFallback: proto.fallback === true, rounds: rounds, stepRounds: stepRounds,
-          toolCalls: toolCount, draftOps: draftOps, messages: snapshotMessages() };
-      }
-
-      /*
-       * 等模型回话时任务牌上写什么。它是自己决定「接着查」还是「开始写」的，所以平时只写调用方给的那句
-       * （带已查项数）；工具被收走之后（空转拦截、轮数用尽）它只能动笔，这时才写「正在撰写与自检」。
-       * 流式收到东西以后，换成实时的「正在构思推演（已思考 N 字）」这一类（streamLabel）。
-       */
-      function waitingStage() {
-        if (forced) return '正在撰写与自检';
-        if (grace !== null) return '工具轮数已用完，正在用草稿工作台收尾';
-        return typeof options.stageOf === 'function' ? str(options.stageOf(toolCount)) : '自主查阅与撰稿';
-      }
-
-      function streamLabel(progress) {
+      function streamLabel(progress, mode) {
         var fmt = core.formatCount;
-        if (proto.mode === 'text' && progress.phase === 'text' && typeof progress.snapshot === 'function') {
+        if (mode === 'text' && progress.phase === 'text' && typeof progress.snapshot === 'function') {
           var text = str(progress.snapshot());
           var at = text.lastIndexOf('<action');
           if (at >= 0 && at > text.lastIndexOf('</action>')) {
@@ -1231,140 +879,6 @@
         return '';
       }
 
-      /* 每次请求一个新的进度回调；请求结束（streamDone）之后晚到的进度一律不认。界面最多每 400 毫秒刷新一次。 */
-      function streamWatcher() {
-        var serial = ++streamSerial;
-        return function (progress) {
-          if (serial !== streamSerial || taskAborted(entry) || !progress) return;
-          var label = streamLabel(progress);
-          entry.stream = {
-            phase: str(progress.phase), label: label, textChars: Number(progress.textChars) || 0, reasoningChars: Number(progress.reasoningChars) || 0,
-            toolName: str(progress.toolName), toolChars: Number(progress.toolChars) || 0, bytes: Number(progress.bytes) || 0, at: Date.now()
-          };
-          var now = Date.now();
-          if (now - streamEmitAt < 400) return;
-          streamEmitAt = now;
-          if (label) setStage(entry, label);
-          emit('stream');
-        };
-      }
-      function streamDone() {
-        streamSerial += 1;
-        if (entry.stream) { entry.stream = null; emit('stream'); }
-      }
-
-      async function drainInbox() {
-        if (!entry.inbox || !entry.inbox.length) return false;
-        var batch = entry.inbox.splice(0, entry.inbox.length);
-        var texts = batch.map(function (item) { return str(item && item.text).trim(); }).filter(Boolean);
-        if (!texts.length) return false;
-        if (typeof options.onInbox === 'function') await options.onInbox(batch);
-        var merged = texts.length === 1 ? texts[0] : texts.map(function (t, i) { return (i + 1) + '. ' + t; }).join('\n');
-        appendUserTurn(messages, core.buildInterjectionMessage(merged, { workspace: hasDraft() }), true);
-        forced = '';
-        grace = null;
-        idleRepeats = 0;
-        lastIdleBatch = '';
-        idleStreak = 0;
-        localRounds = 0;
-        nudged = false;
-        if (stepRounds >= cfg.maxSteps) stepRounds = 0;
-        if (job) job.log('收到用户实时插话：' + merged.replace(/\s+/g, ' ').slice(0, 80));
-        await checkpoint();
-        return true;
-      }
-
-      async function switchToText(reason, remember) {
-        if (remember && proto.key) directorTextOnly[proto.key] = true;
-        proto = { mode: 'text', via: '', key: proto.key, reason: reason, fallback: true };
-        var norm = normalizeConversationMessages(messages.slice(1), 'text');
-        messages = [{ role: 'system', content: makeSystem('text') }].concat(norm);
-        if (job) job.log('模型接口不支持原生工具调用，已自动切换文本工具协议');
-        await checkpoint();
-      }
-
-      /*
-       * 断流抢救：流式回复中途断开（超时、断网、暂停、插话、切聊天）时，已经吐出的可见正文够长、而且不是断在工具调用里，
-       * 就先记成草稿上的 partialOutput（同步，调用方的收尾会一起落盘）；absorbPartial 再把它拆进工作台、在会话里接上续写提示。
-       * 文本协议下只认工具块之外的正文：断在 <action> 里的半截调用丢掉，不污染消息序列。
-       */
-      function salvageable(error) {
-        if (!space || !pending || !error || error.hasToolCalls) return '';
-        var text = str(error.partialText);
-        if (!text.trim()) return '';
-        if (proto.mode === 'text') {
-          var parsed = protocol.parse(text.replace(/<(?:action_result|tool_result|tool_response)\b[\s\S]*$/i, ''));
-          if (parsed.calls.length) return '';
-          text = parsed.prose;
-        }
-        var min = modules.llmStream ? modules.llmStream.SALVAGE_MIN : 200;
-        return text.trim().length >= min ? text : '';
-      }
-      function cutReason(error) {
-        if (!error) return '';
-        if (error.name === 'AbortError') return entry.inbox.length ? '被用户插话打断' : '被中止';
-        if (error.code === 'provider_stop') return '输出达到长度上限';
-        if (error.name === 'TimeoutError' || error.code === 'timeout') return '长时间没有收到新数据';
-        return message(error).replace(/\s+/g, ' ').slice(0, 80);
-      }
-      function keepPartial(error) {
-        var text = salvageable(error);
-        if (text) pending.set({ text: text, reason: cutReason(error), at: Date.now() });
-        return text;
-      }
-      async function absorbPartial() {
-        var held = pending ? pending.get() : null;
-        if (!held || !str(held.text).trim() || !space) return false;
-        var salvaged = core.salvagePartial(space.get(), held.text, kind);
-        space.set(salvaged.workspace);
-        pending.set(null);
-        forgetDraftReads();
-        messages.push({ role: 'assistant', content: '（这条回复写到 ' + core.formatCount(str(held.text).length) + ' 字时传输中断，已收到的内容已由系统抢救进草稿工作台。）' });
-        appendUserTurn(messages, core.buildSalvageNote(salvaged, held.reason, kind), true);
-        if (job) {
-          job.log('已把断流前收到的 ' + core.formatCount(str(held.text).length) + ' 字抢救进草稿工作台'
-            + (salvaged.saved.length ? '：' + salvaged.saved.map(function (item) { return item.file + (item.partial ? '（半稿）' : ''); }).join('、') : ''));
-        }
-        await checkpoint();
-        return true;
-      }
-      /* 断流后能不能自动接着写：超时、断网、上游 5xx、流里报错、写到长度上限。鉴权、风控、额度这类报错停下来。 */
-      function continuable(error) {
-        if (!error) return false;
-        if (error.code === 'provider_stop') return /^(?:max_tokens|length)$/i.test(str(error.stopReason)) || /max_tokens|length/i.test(message(error));
-        if (error.name === 'TimeoutError' || error.code === 'timeout' || error.code === 'stream_error') return true;
-        return /\b(?:408|409|425|429|500|502|503|504|520|522|524|529|530)\b|timeout|timed out|超时|overloaded|temporarily|ECONNRESET|socket|network|网络|fetch failed|Failed to fetch|tunnel|中断/i.test(message(error));
-      }
-
-      async function askOnce(reqMessages, maxTokens, reqSignal) {
-        var common = {
-          kind: 'director', maxTokens: maxTokens, timeoutMs: settings.timeoutMs, signal: reqSignal, retries: 1, cacheMs: MODEL_CACHE_MS,
-          generationId: options.generationId || 'reader-director-plan',
-          /* 总导演一律流式：长思考、长输出期间连接不再 0 字节静默，timeoutMs 按空闲计；工作台有大纲时最后一句确认可以是空的。 */
-          stream: true, onStream: streamWatcher(), allowEmpty: hasOutline()
-        };
-        try {
-          if (proto.mode === 'native') {
-            var reply = await llm.chatTaskTools(Object.assign({ messages: reqMessages, tools: tools.map(protocol.toolSchema), toolChoice: forced ? 'none' : 'auto' }, common));
-            var calls = (reply.toolCalls || []).map(function (item) {
-              var parsed = protocol.nativeArgs(item.arguments);
-              return { id: item.id, name: item.name, args: parsed.args || {}, malformed: parsed.error || '' };
-            });
-            if (calls.length) return { style: 'native', text: str(reply.text), prose: str(reply.text).trim(), calls: calls, truncated: false, message: reply.message, reasoning: str(reply.reasoning) };
-            var fallbackParsed = protocol.parse(str(reply.text));
-            return { style: 'text', text: str(reply.text), prose: fallbackParsed.prose, calls: fallbackParsed.calls, truncated: fallbackParsed.truncated, reasoning: str(reply.reasoning) };
-          }
-          var raw = str(await llm.chatTask(Object.assign({ messages: plainMessages(reqMessages) }, common)));
-          /* 文本协议下模型可能在工具块之后自己编出 <action_result>（文本补全通道尤其常见）：从那里截断，只认它自己发出的调用。 */
-          var fake = raw.search(/<(?:action_result|tool_result|tool_response)\b/i);
-          if (fake > 0) raw = raw.slice(0, fake).trimEnd();
-          var parsedText = protocol.parse(raw);
-          return { style: 'text', text: raw, prose: parsedText.prose, calls: parsedText.calls, truncated: parsedText.truncated, reasoning: '' };
-        } finally {
-          streamDone();
-        }
-      }
-
       function toolPermissionDenied(def, args) {
         if (!deps.permissions || typeof deps.permissions.evaluate !== 'function') return '';
         var sc = typeof modules.resolveToolField === 'function' ? modules.resolveToolField(def.scope, args, 'tavern') : (typeof def.scope === 'function' ? def.scope(args) : (def.scope || 'tavern'));
@@ -1375,357 +889,149 @@
         return decision.reason || '权限规则限制了该只读操作。';
       }
 
-      /*
-       * 草稿工具：只读写 space 指向的那份草稿，不过权限判定、不进改动记录。写入改了内容就立刻 checkpoint 存盘，
-       * 并让之前的 draft_read 结果失效。没改动的写入、草稿没变时的重复预检算空转（reused）。
-       */
-      async function execDraftTool(def, rawArgs) {
-        var coerced = protocol.coerce(def, rawArgs);
-        if (coerced.error) return { name: def.name, args: rawArgs, status: 'error', body: coerced.error, ok: false, reused: false, draft: true, summary: coerced.error };
-        var args = coerced.args;
-        var label = core.describeToolCall(def.name, args);
-        var signature = def.name === 'draft_read' ? def.name + ':' + JSON.stringify(args) : '';
-        if (signature && seen[signature] && seen[signature].inContext) {
-          if (job) job.log('✓ ' + label + '（复用已读）');
-          return { name: def.name, args: args, signature: signature, status: 'ok', ok: true, reused: true, draft: true,
-            body: '（你已查看过完全相同的 ' + label + '，之后草稿没有改动，完整结果仍在上方对话记录中。）', summary: '重复查看，草稿没有改动' };
+      /* 任务牌上的那几行：循环报事件，这里写成导演原有的那句。 */
+      function directorLog(key, d) {
+        if (!job) return;
+        var line = '';
+        switch (key) {
+          case 'protocol': line = d.reason; break;
+          case 'inbox': line = '收到用户实时插话：' + d.text.replace(/\s+/g, ' ').slice(0, 80); break;
+          case 'text_fallback': line = '模型接口不支持原生工具调用，已自动切换文本工具协议'; break;
+          case 'salvaged':
+            line = '已把断流前收到的 ' + core.formatCount(d.length) + ' 字抢救进草稿工作台'
+              + (d.saved.length ? '：' + d.saved.map(function (item) { return item.file + (item.partial ? '（半稿）' : ''); }).join('、') : '');
+            break;
+          case 'reused': line = '✓ ' + d.label + '（复用已读）'; break;
+          case 'tool_error': line = '× ' + d.label + '：' + d.error; break;
+          case 'draft_same': line = '· ' + d.label + '（没有改动）'; break;
+          case 'draft_ok': line = '✓ ' + d.label; break;
+          case 'blocked': line = '× 已拦截未授权工具：' + d.name; break;
+          case 'grace_blocked': line = '× 收尾阶段不再查阅：' + d.label; break;
+          case 'tool_start': line = d.label; break;
+          case 'tool_ok': line = '✓ ' + d.label + '（' + d.length + ' 字）'; break;
+          case 'auto_continue': line = '传输中断（' + d.detail.replace(/\s+/g, ' ').slice(0, 80) + '），已收到 ' + core.formatCount(d.length) + ' 字，抢救进草稿工作台后接着写'; break;
+          case 'window': line = '模型上下文窗口收紧至 ' + d.size + ' tokens，压缩后重试'; break;
+          case 'sequence': line = '检测到消息序列不兼容，已自动规范化会话序列后重试'; break;
+          case 'kept_partial': line = '已写出的 ' + core.formatCount(d.length) + ' 字已随断点保存，沿断点继续会先把它抢救进草稿工作台'; break;
+          case 'no_progress': line = '拦截重复/无效的工具调用，要求总导演基于现有资料收尾'; break;
+          case 'grace': line = '达到工具轮数上限（' + d.max + ' 轮）：草稿工作台已有稿子，再给 ' + d.rounds + ' 轮只限草稿工具的收尾'; break;
+          case 'step_limit': line = '达到工具轮数上限（' + d.max + ' 轮），要求总导演' + (d.draft ? '基于草稿工作台直接交付' : '基于已查资料收尾'); break;
+          case 'fold_drafts': line = '上下文接近上限，已折叠 ' + d.count + ' 版被打回的旧草稿'; break;
+          case 'fold_results': line = '上下文接近窗口上限，已压缩较早的查阅结果'; break;
+          case 'fold_batches': line = '已折叠早期探索记录以适配模型上下文窗口'; break;
         }
-        setStage(entry, label, label);
-        assertCurrent(target);
-        if (taskAborted(entry)) throw staleError('已停止');
-        var current = space.get();
-        var out;
-        if (def.name === 'draft_read') out = core.workspaceRead(current, kind, args);
-        else if (def.name === 'draft_write') out = core.workspaceWrite(current, kind, args);
-        else if (def.name === 'draft_edit') out = core.workspaceEdit(current, kind, args);
-        else if (lastCheck && lastCheck.rev === (current && current.rev)) out = { ok: true, text: lastCheck.text, reused: true };
-        else {
-          var report = core.checkWorkspace(current, kind, { userName: options.userName });
-          lastCheck = { rev: current && current.rev, text: report.text };
-          out = { ok: true, text: report.text };
-        }
-        if (!out.ok) {
-          if (job) job.log('× ' + label + '：' + str(out.error).slice(0, 120));
-          return { name: def.name, args: args, status: 'error', body: str(out.error), ok: false, reused: false, draft: true, summary: str(out.error) };
-        }
-        var writes = def.name === 'draft_write' || def.name === 'draft_edit';
-        if (writes && out.changed) {
-          space.set(out.ws);
-          draftOps += 1;
-          forgetDraftReads();
-          await checkpoint();
-        }
-        if (job) job.log((writes && !out.changed ? '· ' : '✓ ') + label + (writes && !out.changed ? '（没有改动）' : ''));
-        return { name: def.name, args: args, signature: signature, status: 'ok', body: str(out.text), ok: true, draft: true, wrote: writes && out.changed === true,
-          reused: writes ? out.changed !== true : out.reused === true, summary: str(out.text).replace(/\s+/g, ' ').slice(0, 120) };
+        if (line) job.log(line);
       }
 
-      async function execTool(call, taskSignal) {
-        var name = str(call.name).trim();
-        var rawArgs = modules.isObject(call.args) ? call.args : {};
-        var def = call.malformed ? null : toolsByName[name];
-        if (!def) {
-          var reason = call.malformed || ('总导演只具备只读勘察工具与私有草稿工具（' + toolNames.join('、') + '），禁止调用「' + (name || '未知工具') + '」。');
-          if (job && !call.malformed) job.log('× 已拦截未授权工具：' + name);
-          return { name: name || '?', args: rawArgs, status: 'denied', body: reason, ok: false, reused: false, summary: reason };
-        }
-        if (def.draft) return execDraftTool(def, rawArgs);
-        if (grace !== null) {
-          var closing = '工具轮数已经用完，收尾阶段只执行 draft_read / draft_write / draft_edit / draft_check，查阅工具不再执行。请用已经查到的资料补齐草稿并交付。';
-          if (job) job.log('× 收尾阶段不再查阅：' + core.describeToolCall(def.name, rawArgs));
-          return { name: def.name, args: rawArgs, status: 'denied', body: closing, ok: false, reused: false, summary: closing };
-        }
-        var coerced = protocol.coerce(def, rawArgs);
-        if (coerced.error) {
-          return { name: def.name, args: rawArgs, status: 'error', body: coerced.error, ok: false, reused: false, summary: coerced.error };
-        }
-        var args = coerced.args;
-        var label = core.describeToolCall(def.name, args);
-        var permError = toolPermissionDenied(def, args);
-        if (permError) {
-          if (job) job.log('× ' + label + '：' + permError);
-          return { name: def.name, args: args, status: 'denied', body: permError, ok: false, reused: false, summary: permError };
-        }
-        var signature = def.name + ':' + JSON.stringify(args);
-        if (Object.prototype.hasOwnProperty.call(seen, signature) && seen[signature] && seen[signature].inContext) {
-          if (job) job.log('✓ ' + label + '（复用已读）');
-          return {
-            name: def.name, args: args, signature: signature, status: 'ok',
-            body: '（你已查阅过完全相同的 ' + label + '，完整结果仍在上方对话记录中，请直接复用，无需重复调用。）',
-            ok: true, reused: true, summary: '重复调用，复用上下文已有结果'
+      return loop.run({
+        llm: llm, kind: 'director', generationId: options.generationId || 'reader-director-plan', timeoutMs: settings.timeoutMs, retries: 1, cacheMs: MODEL_CACHE_MS,
+        /* 总导演一律流式：长思考、长输出期间连接不再 0 字节静默，timeoutMs 按空闲计；工作台有大纲时最后一句确认可以是空的。 */
+        stream: true,
+        maxTokens: settings.plannerMaxTokens, modelWindow: options.modelWindow, resultCap: cfg.resultCap, parallel: PARALLEL_READS,
+        cfg: cfg, proto: proto, rememberTextOnly: function (key) { directorTextOnly[key] = true; },
+        tools: tools,
+        makeSystem: function (mode) {
+          return core.buildPlannerSystem(options.skillText, options.preferences, options.userName, { toolMode: mode, tools: tools, mounts: mounts, draftKind: space ? kind : '' });
+        },
+        baseMessages: options.baseMessages,
+        initial: { rounds: options.initialRounds, stepRounds: options.initialStepRounds, toolCalls: options.initialToolCalls, draftOps: options.initialDraftOps },
+        onCheckpoint: options.onCheckpoint, onInbox: options.onInbox, inbox: entry.inbox,
+        workspace: space ? {
+          get: function () { return space.get(); }, set: function (next) { space.set(next); },
+          hasContent: function (ws) { return core.workspaceHasContent(ws); },
+          hasOutline: function (ws) { return !!core.workspaceOutline(ws).trim(); },
+          rev: function (ws) { return ws && ws.rev; },
+          read: function (ws, args) { return core.workspaceRead(ws, kind, args); },
+          write: function (ws, args) { return core.workspaceWrite(ws, kind, args); },
+          edit: function (ws, args) { return core.workspaceEdit(ws, kind, args); },
+          check: function (ws) { return core.checkWorkspace(ws, kind, { userName: options.userName }); }
+        } : null,
+        partial: pending,
+        absorb: space && pending ? function (held) {
+          var salvaged = core.salvagePartial(space.get(), held.text, kind);
+          return { workspace: salvaged.workspace, saved: salvaged.saved,
+            assistant: '（这条回复写到 ' + core.formatCount(str(held.text).length) + ' 字时传输中断，已收到的内容已由系统抢救进草稿工作台。）',
+            note: core.buildSalvageNote(salvaged, held.reason, kind) };
+        } : null,
+        guard: function () { assertCurrent(target); },
+        aborted: function () { return taskAborted(entry); },
+        stopped: function () { return staleError('已停止'); },
+        isAbort: isAbort,
+        requestSignal: function () { return makeRequestSignal(entry); },
+        taskSignal: function () { return signalOf(entry); },
+        stage: function (label, detail) { setStage(entry, label, detail); },
+        /*
+         * 等模型回话时任务牌上写什么。它是自己决定「接着查」还是「开始写」的，所以平时只写调用方给的那句
+         * （带已查项数）；工具被收走之后（空转拦截、轮数用尽）它只能动笔，这时才写「正在撰写与自检」。
+         */
+        waitingStage: function (state) {
+          if (state.forced) return '正在撰写与自检';
+          if (state.grace !== null) return '工具轮数已用完，正在用草稿工作台收尾';
+          return typeof options.stageOf === 'function' ? str(options.stageOf(state.toolCount)) : '自主查阅与撰稿';
+        },
+        /* 流式收到东西以后，任务牌换成实时的「正在构思推演（已思考 N 字）」这一类；界面最多每 400 毫秒刷新一次。 */
+        onStream: function (progress, mode) {
+          var label = streamLabel(progress, mode);
+          entry.stream = {
+            phase: str(progress.phase), label: label, textChars: Number(progress.textChars) || 0, reasoningChars: Number(progress.reasoningChars) || 0,
+            toolName: str(progress.toolName), toolChars: Number(progress.toolChars) || 0, bytes: Number(progress.bytes) || 0, at: Date.now()
           };
-        }
-        /* 任务牌上直接写正在查的那一项（「查阅世界书 wb:/…」），日志里再留一行。 */
-        setStage(entry, label, label);
-        if (job) job.log(label);
-        try {
-          /* 只读工具仅响应任务级中止，不被插话打断；且不在执行阶段提前写 seen/toolCount，待整批原子落入会话后再提交。 */
-          var value = await def.run(args, { signal: taskSignal, resultCap: cfg.resultCap });
-          assertCurrent(target);
-          if (taskAborted(entry)) throw staleError('已停止');
-          var body = protocol.serialize(value, cfg.resultCap);
-          if (modules.isObject(value) && value.ok === false) {
-            var note = str(value.error || value.reason || value.note || body).replace(/\s+/g, ' ').slice(0, 160);
-            if (job) job.log('× ' + label + '：' + note);
-            return { name: def.name, args: args, signature: signature, status: 'error', body: body, ok: false, reused: false, summary: note };
-          }
-          if (job) job.log('✓ ' + label + '（' + body.length + ' 字）');
-          return { name: def.name, args: args, signature: signature, status: 'ok', body: body, ok: true, reused: false, summary: body.replace(/\s+/g, ' ').slice(0, 120) };
-        } catch (error) {
-          if (isAbort(error) || (taskSignal && taskSignal.aborted) || taskAborted(entry)) throw error;
-          var errMsg = message(error).slice(0, 400);
-          if (job) job.log('× ' + label + '：' + errMsg.slice(0, 120));
-          return { name: def.name, args: args, signature: signature, status: 'error', body: errMsg, ok: false, reused: false, summary: errMsg };
-        }
-      }
-
-      function canRunParallel(calls) {
-        if (!Array.isArray(calls) || calls.length < 2) return false;
-        var batchSeen = Object.create(null);
-        for (var i = 0; i < calls.length; i += 1) {
-          var c = calls[i];
-          var def = c && !c.malformed ? toolsByName[str(c.name).trim()] : null;
-          if (!def || def.parallel !== true) return false;
-          var coerced = protocol.coerce(def, c.args || {});
-          if (coerced.error) return false;
-          var sig = def.name + ':' + JSON.stringify(coerced.args);
-          if (batchSeen[sig]) return false;
-          batchSeen[sig] = true;
-        }
-        return true;
-      }
-
-      for (;;) {
-        assertCurrent(target);
-        if (taskAborted(entry)) throw staleError('已停止');
-        /* 上一次断流留下的半稿（续传开头、或这一轮被插话打断）：先抢救进工作台，接上续写提示。 */
-        if (pending && pending.get()) await absorbPartial();
-        await drainInbox();
-        /* 发送前统一规范化消息序列，杜绝相邻同角色或残缺工具块触发 400。 */
-        messages = [messages[0]].concat(normalizeConversationMessages(messages.slice(1), proto.mode));
-        var fitted = fitDirectorContext(messages, tools, proto.mode, windowSize, settings.plannerMaxTokens, sizer, job);
-        if (fitted.changed) {
-          messages = fitted.messages;
-          rebuildSeenFromMessages();
-          /* 较早的记录（可能包括写草稿的那几轮）被折叠了：告诉它工作台里现在有什么，别从头重写。 */
-          var compactNote = space ? core.buildWorkspaceNote(ws(), kind, 'compact') : '';
-          if (compactNote) appendUserTurn(messages, compactNote, false);
-        }
-        setStage(entry, waitingStage(), '');
-        var req = makeRequestSignal(entry);
-        var turn;
-        try {
-          turn = await askOnce(messages, fitted.maxTokens, req.signal);
-        } catch (error) {
-          req.cleanup();
-          var salvage = keepPartial(error);
-          assertCurrent(target);
-          /* 单请求被实时插话打断（任务本身未被取消）：留在同一会话消费 inbox 继续（已经写出的半稿先抢救进工作台）。 */
-          if ((isAbort(error) || (req.signal && req.signal.aborted)) && !taskAborted(entry) && entry.inbox.length > 0) {
-            continue;
-          }
-          if (isAbort(error) || taskAborted(entry) || (error && error.code === 'model_changed')) throw error;
-          var detail = message(error);
-          /* 流式断开，但已经写出了一大段：抢救进工作台，在同一会话里接着写（每次会话最多自动一次）。 */
-          if (salvage && autoContinues < 1 && continuable(error)) {
-            autoContinues += 1;
-            if (job) job.log('传输中断（' + detail.replace(/\s+/g, ' ').slice(0, 80) + '），已收到 ' + core.formatCount(salvage.length) + ' 字，抢救进草稿工作台后接着写');
-            continue;
-          }
-          if (error && error.code === 'provider_stop') {
-            if (/max_tokens|length/i.test(detail)) {
-              throw new Error('总导演本轮输出达到长度上限被截断（' + detail + '）' + (salvage ? '；已写出的 ' + core.formatCount(salvage.length) + ' 字已保存，沿断点继续会接着写' : '')
-                + '。请到「导演 → 配置」把「编纲回复上限」调大后沿断点继续。');
-            }
-            throw error;
-          }
-          if (retryWindow < 3 && CONTEXT_OVERFLOW_RE.test(detail)) {
-            retryWindow += 1;
-            var reported = kernel.reportedWindow(detail);
-            var est = estimateDirectorRequest(messages, tools, proto.mode, sizer) + fitted.maxTokens;
-            windowSize = reported && reported < windowSize ? reported : Math.max(4096, Math.floor(Math.min(windowSize, est) * 0.7));
-            if (job) job.log('模型上下文窗口收紧至 ' + windowSize + ' tokens，压缩后重试');
-            continue;
-          }
-          if (!seqRetried && SEQUENCE_ERROR_RE.test(detail)) {
-            seqRetried = true;
-            messages = [messages[0]].concat(normalizeConversationMessages(messages.slice(1), proto.mode));
-            if (job) job.log('检测到消息序列不兼容，已自动规范化会话序列后重试');
-            await checkpoint();
-            continue;
-          }
-          /* 仅对明确由网关识别的 no_native_tools 才降级为文本协议；风控/鉴权/5xx 上游故障一律直报并完整保留原生断点。 */
-          if (proto.mode === 'native' && cfg.toolProtocol !== 'text' && error && error.code === 'no_native_tools') {
-            await switchToText(detail.slice(0, 200), true);
-            continue;
-          }
-          if (salvage && job) job.log('已写出的 ' + core.formatCount(salvage.length) + ' 字已随断点保存，沿断点继续会先把它抢救进草稿工作台');
-          throw error;
-        }
-        req.cleanup();
-        assertCurrent(target);
-        if (taskAborted(entry)) throw staleError('已停止');
-
-        if (!turn.calls.length && !turn.truncated) {
-          var said = turn.prose || str(turn.text).trim();
-          if (entry.inbox.length > 0) {
-            /* 回复刚回来就收到了用户插话：保留刚才模型说的话并把插话接上去继续！ */
-            if (said) messages.push({ role: 'assistant', content: said });
-            continue;
-          }
-          /*
-           * 工作台里已经有大纲：这一句（甚至空回复）就是交付确认，交给调用方合成与质检。
-           * 不再套「只说不做」「推说看不了」的检测——「草稿写好了，现在开始执导」这种收尾会被误判，甚至触发协议降级。
-           */
-          var drafted = hasOutline();
-          if (!drafted && !forced && !nudged && localRounds === 0 && CANT_READ_CLAIM.test(said)) {
-            nudged = true;
-            messages.push({ role: 'assistant', content: said });
-            appendUserTurn(messages, '（系统提示：你已配备只读 VFS 工具 ls / read / grep，可直接查阅 wb:/、var:/、chat:/、card:/ 的完整原文与变量结构。请立即调用只读工具查证后再交付产出，不要推说看不了。）', false);
-            await checkpoint();
-            continue;
-          }
-          if (!drafted && !forced && !nudged && localRounds === 0 && protocol.stalled(said, turn.reasoning)) {
-            nudged = true;
-            messages.push({ role: 'assistant', content: said });
-            appendUserTurn(messages, '（系统提示：上一条回复没有发出任何工具调用。如需查阅世界书、变量或历史，请立即调用只读工具；若已查证充分，请直接交付完整产出。）', false);
-            await checkpoint();
-            continue;
-          }
-          if (!drafted && !forced && nudged && localRounds === 0 && proto.mode === 'native' && cfg.toolProtocol === 'auto' && protocol.stalled(said, turn.reasoning)) {
-            await switchToText('模型未响应原生函数调用', false);
-            continue;
-          }
-          return result(said);
-        }
-
-        if (forced) {
-          if (turn.prose || hasOutline()) return result(turn.prose);
-          if (finalTries < 1) {
-            finalTries += 1;
-            var fallbackReq = makeRequestSignal(entry);
-            var fallbackText;
-            try {
-              fallbackText = str(await llm.chatTask({
-                kind: 'director',
-                messages: plainMessages(messages).concat([{ role: 'user', content: core.buildFinaleNote(forced, ws(), kind, cfg.maxSteps) }]),
-                maxTokens: fitted.maxTokens, timeoutMs: settings.timeoutMs, signal: fallbackReq.signal, retries: 0, cacheMs: MODEL_CACHE_MS,
-                generationId: options.generationId || 'reader-director-plan', stream: true, onStream: streamWatcher(), allowEmpty: hasOutline()
-              }));
-            } catch (fbErr) {
-              fallbackReq.cleanup();
-              streamDone();
-              keepPartial(fbErr);
-              if ((isAbort(fbErr) || (fallbackReq.signal && fallbackReq.signal.aborted)) && !taskAborted(entry) && entry.inbox.length > 0) continue;
-              throw fbErr;
-            }
-            fallbackReq.cleanup();
-            streamDone();
-            assertCurrent(target);
-            var cleanFinal = protocol.parse(fallbackText).prose || fallbackText.trim();
-            return result(cleanFinal);
-          }
-          throw new Error('总导演在工具预算耗尽后仍未交付正文产出');
-        }
-
-        rounds += 1;
-        stepRounds += 1;
-        localRounds += 1;
-        var native = turn.style === 'native';
-        var callMessage = native
-          ? echoedCallMessage(turn.message, turn.calls)
-          : { role: 'assistant', content: turn.text };
-
-        var taskSignal = signalOf(entry);
-        var outcomes = [];
-        try {
-          outcomes = canRunParallel(turn.calls)
-            ? await kernel.mapLimit(turn.calls, PARALLEL_READS, function (call) { assertCurrent(target); return execTool(call, taskSignal); })
-            : [];
-          if (!outcomes.length) {
-            for (var cIdx = 0; cIdx < turn.calls.length; cIdx += 1) {
-              assertCurrent(target);
-              outcomes.push(await execTool(turn.calls[cIdx], taskSignal));
-            }
-          }
-        } catch (toolErr) {
-          rounds = Math.max(0, rounds - 1);
-          stepRounds = Math.max(0, stepRounds - 1);
-          rebuildSeenFromMessages();
-          throw toolErr;
-        }
-        assertCurrent(target);
-        if (taskAborted(entry)) throw staleError('已停止');
-
-        /* 工具全部执行完毕后再把整组 call + result + seen 缓存与计数原子提交并落盘，杜绝半截断点与缓存锁死。 */
-        messages.push(callMessage);
-        var textBlocks = [];
-        /* 同一批里草稿被改过：这一批的 draft_read 结果可能是改之前读的，不进 seen。 */
-        var batchWrote = outcomes.some(function (item) { return item && item.wrote; });
-        for (var oIdx = 0; oIdx < outcomes.length; oIdx += 1) {
-          var callItem = turn.calls[oIdx];
-          var outcome = outcomes[oIdx];
-          if (outcome.ok && !outcome.reused && outcome.signature && !(outcome.draft && batchWrote)) {
-            seen[outcome.signature] = { content: outcome.body, inContext: true };
-          }
-          if (outcome.ok && !outcome.reused && outcome.signature && !outcome.draft) toolCount += 1;
-          if (native) {
-            messages.push({
-              role: 'tool', tool_call_id: callItem.id, toolResult: true, toolName: callItem.name || '?', toolStatus: outcome.status,
-              content: (outcome.status === 'ok' ? '' : outcome.status === 'denied' ? '［未执行］' : '［失败］') + outcome.body
-            });
-          } else {
-            textBlocks.push(protocol.resultBlock(callItem.name || '?', outcome.status, outcome.body));
-          }
-        }
-
-        var allIdle = outcomes.length > 0 ? outcomes.every(function (item) { return !item.ok || item.reused; }) : !!turn.truncated;
-        if (allIdle) {
-          var batchSig = outcomes.length
-            ? JSON.stringify(outcomes.map(function (item) { return [item.name, item.args, item.status]; }))
-            : '__truncated__';
-          idleRepeats = batchSig === lastIdleBatch ? idleRepeats + 1 : 1;
-          lastIdleBatch = batchSig;
-          idleStreak += 1;
-        } else {
-          idleRepeats = 0;
-          lastIdleBatch = '';
-          idleStreak = 0;
-        }
-
-        var tail = '';
-        if (idleRepeats >= 2 || idleStreak >= 3) {
-          forced = 'no_progress';
-          tail = core.buildFinaleNote('no_progress', ws(), kind, cfg.maxSteps);
-          if (job) job.log('拦截重复/无效的工具调用，要求总导演基于现有资料收尾');
-        } else if (stepRounds >= cfg.maxSteps) {
-          if (grace === null && hasDraft()) {
-            grace = GRACE_ROUNDS;
-            tail = core.buildGraceNote(ws(), kind, cfg.maxSteps, GRACE_ROUNDS);
-            if (job) job.log('达到工具轮数上限（' + cfg.maxSteps + ' 轮）：草稿工作台已有稿子，再给 ' + GRACE_ROUNDS + ' 轮只限草稿工具的收尾');
-          } else if (grace !== null && grace > 1) {
-            grace -= 1;
-          } else {
-            forced = 'step_limit';
-            tail = core.buildFinaleNote('step_limit', ws(), kind, cfg.maxSteps);
-            if (job) job.log('达到工具轮数上限（' + cfg.maxSteps + ' 轮），要求总导演' + (hasDraft() ? '基于草稿工作台直接交付' : '基于已查资料收尾'));
-          }
-        } else if (turn.truncated) {
-          tail = '（上一条回复里有一个工具块未写完，未执行。请重新发起调用（draft_write 的内容太长就拆成几次 append），或基于现有资料直接交付产出。）';
-        } else if (!native) {
-          tail = space
-            ? '（以上是工具返回结果。仍有信息盲区就继续查阅；查证充分后用 draft_write 把大纲分块写进草稿工作台（也可以直接交付四段标签），draft_check 通过后回复一句简短的交付确认即可。）'
-            : '（以上是只读工具返回结果。若仍有信息盲区请继续查阅；若已查证充分，请一气呵成完成大纲撰写与自检，直接交付四段标签产出。）';
-        }
-
-        if (native) {
-          /* 原生模式不把系统收尾提示拼进 tool 正文，保持 tool 消息纯净、不污染 seen 缓存。 */
-          if (tail) appendUserTurn(messages, tail, false);
-        } else {
-          messages.push({ role: 'user', content: (textBlocks.length ? textBlocks.join('\n') + '\n' : '') + tail, toolResult: true });
-        }
-        await checkpoint();
-      }
+          var now = Date.now();
+          if (now - streamEmitAt < 400) return;
+          streamEmitAt = now;
+          if (label) setStage(entry, label);
+          emit('stream');
+        },
+        onStreamDone: function () { if (entry.stream) { entry.stream = null; emit('stream'); } },
+        permit: toolPermissionDenied,
+        describe: core.describeToolCall,
+        blindClaim: loop.BLIND_CLAIM,
+        isRejection: function (text) { return text.indexOf('自动质检打回') >= 0; },
+        cutReason: function (error, interjected) {
+          if (!error) return '';
+          if (error.name === 'AbortError') return interjected ? '被用户插话打断' : '被中止';
+          if (error.code === 'provider_stop') return '输出达到长度上限';
+          if (error.name === 'TimeoutError' || error.code === 'timeout') return '长时间没有收到新数据';
+          return message(error).replace(/\s+/g, ' ').slice(0, 80);
+        },
+        notes: {
+          empty: function () { return '（继续）'; },
+          interjection: function (merged, workspace) { return core.buildInterjectionMessage(merged, { workspace: workspace }); },
+          compact: function (ws) { return core.buildWorkspaceNote(ws, kind, 'compact'); },
+          foldedDraft: function () { return '（此前提交的一版草稿因质检未通过已被打回重写，具体问题见下方打回清单；本轮请直接基于最新要求输出完整合规稿件。）'; },
+          compressedTail: function () { return '\n…（较早的查阅结果已压缩以节省上下文，必要时可再次 read 获取全文）'; },
+          collapsed: function (names) {
+            var summary = names ? names.join('、') : '文本只读工具查阅';
+            /* 折叠掉的那一轮里有写草稿的调用：说清楚工作台里的内容不受影响，免得模型以为写过的都没了。 */
+            return /draft_/.test(summary) ? '（已折叠一轮较早的工具调用：' + summary + '；草稿工作台里的内容不受影响，需要时用 draft_read 查看）'
+              : '（已折叠一轮较早的只读查阅：' + summary + '）';
+          },
+          continueNudge: function () { return '（请继续基于上下文已有资料推进当前编纲任务。）'; },
+          blind: function () { return '（系统提示：你已配备只读 VFS 工具 ls / read / grep，可直接查阅 wb:/、var:/、chat:/、card:/ 的完整原文与变量结构。请立即调用只读工具查证后再交付产出，不要推说看不了。）'; },
+          stalled: function () { return '（系统提示：上一条回复没有发出任何工具调用。如需查阅世界书、变量或历史，请立即调用只读工具；若已查证充分，请直接交付完整产出。）'; },
+          denied: function (name, names) { return '总导演只具备只读勘察工具与私有草稿工具（' + names.join('、') + '），禁止调用「' + (name || '未知工具') + '」。'; },
+          graceDenied: function () { return '工具轮数已经用完，收尾阶段只执行 draft_read / draft_write / draft_edit / draft_check，查阅工具不再执行。请用已经查到的资料补齐草稿并交付。'; },
+          reused: function (label) { return '（你已查阅过完全相同的 ' + label + '，完整结果仍在上方对话记录中，请直接复用，无需重复调用。）'; },
+          draftReused: function (label) { return '（你已查看过完全相同的 ' + label + '，之后草稿没有改动，完整结果仍在上方对话记录中。）'; },
+          resultPrefix: function (status) { return status === 'ok' ? '' : status === 'denied' ? '［未执行］' : '［失败］'; },
+          truncated: function () { return '（上一条回复里有一个工具块未写完，未执行。请重新发起调用（draft_write 的内容太长就拆成几次 append），或基于现有资料直接交付产出。）'; },
+          textTail: function (hasSpace) {
+            return hasSpace
+              ? '（以上是工具返回结果。仍有信息盲区就继续查阅；查证充分后用 draft_write 把大纲分块写进草稿工作台（也可以直接交付四段标签），draft_check 通过后回复一句简短的交付确认即可。）'
+              : '（以上是只读工具返回结果。若仍有信息盲区请继续查阅；若已查证充分，请一气呵成完成大纲撰写与自检，直接交付四段标签产出。）';
+          },
+          finale: function (why, ws) { return core.buildFinaleNote(why, ws, kind, cfg.maxSteps); },
+          grace: function (ws, rounds) { return core.buildGraceNote(ws, kind, cfg.maxSteps, rounds); }
+        },
+        errors: {
+          lengthLimit: function (detail, salvage) {
+            return '总导演本轮输出达到长度上限被截断（' + detail + '）' + (salvage ? '；已写出的 ' + core.formatCount(salvage.length) + ' 字已保存，沿断点继续会接着写' : '')
+              + '。请到「导演 → 配置」把「编纲回复上限」调大后沿断点继续。';
+          },
+          noDelivery: function () { return '总导演在工具预算耗尽后仍未交付正文产出'; }
+        },
+        log: directorLog
+      });
     }
 
     /* ---------- 互斥与任务牌（支持 Inbox 队列与双级中止） ---------- */
@@ -2361,9 +1667,11 @@
      * 巡检一次：读最新正文 → 场记判定 → 把新状态与下一轮简报存成锚在这一楼的快照。
      * options: { manual, note }。后台自动触发的（manual 不为 true）不满足条件就静静返回 null；手动的会把原因抛出来。
      */
-    async function patrol(options) {
-      var opts = options || {};
-      var manual = opts.manual === true;
+    /*
+     * 巡检的前提：手动的把原因抛出来，后台的不满足就返回 null。运行时派后台巡检之前先问一遍（inspect 钩子的 ready），
+     * 这一楼没有活就不挂牌、不留运行记录；真开跑时 patrol 再按同一套条件判一次。
+     */
+    async function patrolScope(manual) {
       var target = await ensureSession();
       if (!target.key || !volumeActive(target)) {
         if (manual) throw new Error('这个聊天里没有正在执导的分卷');
@@ -2386,8 +1694,28 @@
         if (picked.entry.floor === floor) return null;
         if (turn - picked.entry.state.turn < settings.patrolEvery) return null;
       }
+      return { target: target, settings: settings, view: view, floor: floor, picked: picked, turn: turn };
+    }
+
+    /* 运行时撤掉了这次后台巡检：暂停全部算「已暂停」；切聊天照导演自己的规矩，真换了聊天才作废；别的一律「已停止」。 */
+    function linkAbort(entry, signal, reasonOf) {
+      function stop() {
+        var why = typeof reasonOf === 'function' ? reasonOf() : '';
+        if (why === 'chat' && entry.key === owner().key) return;
+        abortWork(entry, why === 'paused' ? 'pause' : why === 'chat' ? 'chat' : 'user');
+      }
+      if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
+    }
+
+    async function patrol(options) {
+      var opts = options || {};
+      var manual = opts.manual === true;
+      var scope = await patrolScope(manual);
+      if (!scope || opts.signal && opts.signal.aborted) return null;
+      var target = scope.target, settings = scope.settings, view = scope.view, floor = scope.floor, picked = scope.picked, turn = scope.turn;
 
       var entry = begin('patrol', { level: manual ? 'major' : 'minor', title: '导演 · 后台巡检', stage: '读取最新正文', steps: 0 });
+      if (opts.signal) linkAbort(entry, opts.signal, opts.reason);
       var followUp = null, outcome = null;
       try {
         var adopted = await adoptOutlineEdit(target);
@@ -3197,6 +2525,8 @@
         target.retryAfter = 0;
         await persist(target, { active: true });
         emit('volume');
+        /* 运行时那边这个钩子若也因连续失败停着，一起解开，下面这次巡检才排得上。 */
+        if (hooks) hooks.resume('inspect');
         schedulePatrol();
         return { resumed: true };
       }
@@ -3352,7 +2682,7 @@
 
     /* 同步、便宜：每次生成之前正文提示词模块都会问一遍。 */
     function injectable() {
-      if (disposed) return false;
+      if (disposed || deps.paused && deps.paused()) return false;
       var current = owner();
       if (!current.key || !isEnabled()) return false;
       if (session.key === current.key && session.loaded) return volumeActive(session) && session.active.paused !== true;
@@ -3381,36 +2711,63 @@
       return picked.entry.brief || '';
     }
 
+    /*
+     * 简报槽位由 Skill 运行时登记进正文提示词的槽位表（键名 director、id、uid、默认位置都不变）。导演照旧在开机、每次生成开始、
+     * 每次取状态时请它核对一遍：提示词模块换了就重登。slotOwner 是登记在哪个提示词模块上（getStatus().slot 就是它在不在）。
+     */
+    var slotProvider = { active: injectable, brief: provideBrief };
     function registerSlot() {
-      var prompt = null;
-      try { prompt = typeof deps.prompt === 'function' ? deps.prompt() : deps.prompt; } catch (error) { prompt = null; }
-      if (!prompt || typeof prompt.registerSlot !== 'function' || prompt === slotOwner) return !!slotOwner;
-      try {
-        if (prompt.registerSlot('director', { active: injectable, brief: provideBrief })) slotOwner = prompt;
-      } catch (error) { log.warn('[ReaderII] 导演简报槽位登记失败', error); }
+      if (hooks) slotOwner = hooks.slot('director', slotProvider) || null;
       return !!slotOwner;
     }
 
     /* ---------- 酒馆事件 ---------- */
 
-    function clearPatrolTimer() {
-      if (patrolTimer) { clearTimeout(patrolTimer); patrolTimer = null; }
-    }
+    /*
+     * 收楼后巡检交给 Skill 运行时调度（director-skill.js 的 inspect 钩子）。触发表里的宿主事件由运行时的总线订阅；
+     * 导演自己的状态变化（恢复、开关、设置、简报分叉、作废重排、切聊天之后）也请运行时排一次。去抖、合并、排队、并发上限、
+     * 暂停全部、运行记录与连续失败计数都在运行时；到点时问 idle（生成中、正忙就作罢），开跑前问 ready（没有活就不挂牌）。
+     */
+    function clearPatrolTimer() { if (hooks) hooks.hold('inspect'); }
 
     function schedulePatrol(delay) {
-      if (disposed) return;
-      clearPatrolTimer();
-      patrolTimer = setTimeout(function () {
-        patrolTimer = null;
-        if (disposed || generating() || work) return;
-        patrol({ manual: false }).catch(function (error) { log.warn('[ReaderII] 导演巡检出错', error); });
-      }, delay === undefined ? debounceMs : delay);
-      if (patrolTimer && typeof patrolTimer.unref === 'function') patrolTimer.unref();
+      if (disposed || !hooks) return;
+      hooks.arm('inspect', delay === undefined ? debounceMs : delay);
+    }
+
+    function patrolIdle() { return !(disposed || deps.paused && deps.paused() || generating() || work); }
+
+    async function autoPatrol(ctx, ops) {
+      var target = null, before = 0, outcome = null;
+      try {
+        target = await ensureSession();
+        before = target.active ? target.active.failStreak : 0;
+        outcome = await patrol({ manual: false, signal: ops.signal, reason: ops.reason });
+      } catch (error) { log.warn('[ReaderII] 导演巡检出错', error); return null; }
+      /* 失败照旧由 patrol 记进 failStreak、到 FAIL_LIMIT 自动暂停；把这个次数报给调度器，failLimit 与它同一口径。 */
+      if (outcome === null && target === session && target.active && target.active.failStreak > before) {
+        throw Object.assign(new Error(target.active.lastError || '巡检失败'), { streak: target.active.failStreak });
+      }
+      return outcome;
+    }
+
+    if (hooks) {
+      hooks.handle('inspect', {
+        run: autoPatrol, idle: patrolIdle, debounceMs: debounceMs, ownJob: true,
+        ready: function () { return patrolScope(false).then(function (scope) { return !!scope; }, function () { return false; }); },
+        /* 运行时那边点「恢复」：卷是因连续失败自动停的就一并恢复；用户自己按的暂停不动。 */
+        resume: function () {
+          return ensureSession().then(function (target) {
+            if (target.active && target.active.paused && target.active.pausedBy === 'failures') return resume();
+            return null;
+          });
+        }
+      });
     }
 
     function listen(name, handler) {
       var subscription = null;
-      try { subscription = kit.on(name, handler); } catch (error) { subscription = null; }
+      try { subscription = deps.onHost ? deps.onHost(name, handler) : kit.on(name, handler); } catch (error) { subscription = null; }
       if (subscription && typeof subscription.stop === 'function') subscriptions.push(subscription);
     }
 
@@ -3425,17 +2782,17 @@
       ensureSession().then(function () { emit('chat'); schedulePatrol(); }, noop);
     }
 
+    /* 这些事件之后排不排巡检、生成开始撤不撤，写在 inspect 钩子的触发表里，由运行时的总线订阅；这里只管导演自己的状态。 */
     listen('GENERATION_STARTED', function (type, options, dryRun) {
       if (dryRun === true) return;
       generatingAt = Date.now();
-      clearPatrolTimer();
       registerSlot();
     });
-    listen('GENERATION_ENDED', function () { generatingAt = 0; viewCache = null; schedulePatrol(); });
-    listen('GENERATION_STOPPED', function () { generatingAt = 0; viewCache = null; schedulePatrol(); });
-    listen('MESSAGE_RECEIVED', function () { viewCache = null; schedulePatrol(); });
+    listen('GENERATION_ENDED', function () { generatingAt = 0; viewCache = null; });
+    listen('GENERATION_STOPPED', function () { generatingAt = 0; viewCache = null; });
+    listen('MESSAGE_RECEIVED', function () { viewCache = null; });
     ['MESSAGE_SWIPED', 'MESSAGE_DELETED', 'MESSAGE_EDITED'].forEach(function (name) {
-      listen(name, function () { viewCache = null; emit('chat'); schedulePatrol(); });
+      listen(name, function () { viewCache = null; emit('chat'); });
     });
     listen('CHAT_CHANGED', onChatChanged);
 
@@ -3588,7 +2945,8 @@
       subscriptions.splice(0).forEach(function (subscription) { try { subscription.stop(); } catch (error) { /* ignore */ } });
       if (unwatch) { try { unwatch(); } catch (error) { /* ignore */ } unwatch = null; }
       if (unwatchAgent) { try { unwatchAgent(); } catch (error) { /* ignore */ } unwatchAgent = null; }
-      if (slotOwner) { try { slotOwner.registerSlot('director', null); } catch (error) { /* ignore */ } slotOwner = null; }
+      if (hooks) { try { hooks.release('director'); } catch (error) { /* ignore */ } }
+      slotOwner = null;
       listeners = [];
     }
 

@@ -13,6 +13,10 @@
   // Build embeds the actual pre-reset letter, rather than trying to restyle the new markup.
   var legacyView = __READER_LEGACY_LETTER_VIEW__;
   var baseStyle = document.getElementById('reader-letter-style'), newCss = baseStyle?.textContent || '';
+  // This letter's own expression (dream=序号 in the message, put on the root as data-dream-expr by the regex).
+  // It belongs to this letter only; the lobby follows the chat's last letter instead. Old letters have none: 1.
+  var EXPR = window.ReaderExprCatalog || null;
+  var letterExpr = EXPR ? EXPR.normalizeExprId(document.querySelector('.wrapper-v9-fix')?.getAttribute('data-dream-expr') || '') : 1;
   var newView = document.querySelector('.wrapper-v9-fix')?.cloneNode(true);
   newView?.querySelector('.text-body-royal')?.replaceChildren();
   var legacyMode = false, cleanupFold = null, updateFold = function () {};
@@ -31,6 +35,7 @@
       target = template.content.querySelector('.wrapper-v9-fix');
     } else target = newView?.cloneNode(true);
     if (!target) return;
+    target.setAttribute('data-dream-expr', String(letterExpr));
     cleanupFold?.();
     var body = target.querySelector('.text-body-royal');
     // Moving the existing nodes retains quoted content, links and any attached handlers exactly.
@@ -59,7 +64,12 @@
     document.documentElement.setAttribute('data-dream-theme', current.theme || 'cafe');
     var avatar = document.getElementById('char-face-img');
     if (avatar && !avatar.__lvLoad) { avatar.__lvLoad = true; avatar.addEventListener('load', function () { avatar.classList.add('is-in'); }); }
-    if (avatar && current.avatar && avatar.getAttribute('src') !== current.avatar) avatar.src = current.avatar;
+    // The controller resolves this letter's expression avatar (falls back to the base avatar while it loads or
+    // when the art is missing); a custom persona's own avatar URL wins for every expression.
+    var face = '';
+    try { if (typeof current.avatarFor === 'function') face = current.avatarFor(letterExpr) || ''; } catch (_) { face = ''; }
+    face = face || current.avatar;
+    if (avatar && face && avatar.getAttribute('src') !== face) avatar.src = face;
     // v4 letters take their art and display faces from the controller; the legacy theme sheets (extraCss) target the old DOM.
     var art = (current.ui && current.ui.art) || {};
     ['scene', 'paper'].forEach(function (key) {
@@ -108,13 +118,13 @@
       var message = host.SillyTavern?.getContext?.()?.chat?.[messageId];
       if (message) { sourceMessage = message; sourceText = message.mes; sourceSwipe = message.swipe_id ?? 0; }
     }
-    unregister = app.registerLetter({ frame: frame, messageId: messageId, swipeId: sourceSwipe, refresh: refresh,
+    unregister = app.registerLetter({ frame: frame, messageId: messageId, swipeId: sourceSwipe, expr: letterExpr, refresh: refresh,
       isCurrent: function () {
         if (sourceMessage === null) return true;
         var message = host.SillyTavern?.getContext?.()?.chat?.[messageId];
         return !!message && message.mes === sourceText && (message.swipe_id ?? 0) === sourceSwipe;
       },
-      read: function () { return { html: document.querySelector('.text-body-royal')?.innerHTML || '', signature: document.querySelector('.sig-mini')?.textContent || '' }; } });
+      read: function () { return { html: document.querySelector('.text-body-royal')?.innerHTML || '', signature: document.querySelector('.sig-mini')?.textContent || '', expr: letterExpr }; } });
     window.ReaderLetterUpdaterBridge?.(app,function(){
       if(!frame?.isConnected||core()!==app||renderedChat!==null&&renderedChat!==chatKey())throw Error('来信或聊天已变化');
       if(sourceMessage!==null){var message=host.SillyTavern?.getContext?.()?.chat?.[messageId];if(!message||message.mes!==sourceText||(message.swipe_id??0)!==sourceSwipe)throw Error('来信候选已变化');}

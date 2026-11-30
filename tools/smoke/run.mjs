@@ -9,7 +9,7 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, normalize, sep, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,7 +51,11 @@ function serve(host) {
 }
 
 function launch(profile) {
-  const binary = process.env.CHROME || '/usr/bin/google-chrome';
+  const candidates = process.platform === 'win32'
+    ? [join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe'),
+      join(process.env['ProgramFiles(x86)'] || 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe')]
+    : ['/usr/bin/google-chrome', '/usr/bin/chromium'];
+  const binary = process.env.CHROME || candidates.find(existsSync) || candidates[0];
   const child = spawn(binary, ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   return new Promise((resolve, reject) => {
     let buffer = '';
@@ -102,7 +106,7 @@ async function captureShots(cdp, sessionId, evaluate) {
         ['desktop', 1280, 800, 1, false], ['mobile', 375, 812, 2, true],
       ]) {
         await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile }, sessionId);
-        for (const page of ['lobby', 'chat', 'director', 'memory', 'settings', 'guide', 'panel', 'float', 'float-dock']) {
+        for (const page of ['lobby', 'chat', 'director', 'skills', 'skill-new', 'skill-files', 'skill-run', 'skill-kb', 'skill-kb-edit', 'memory', 'settings', 'guide', 'panel', 'float', 'float-dock']) {
           await evaluate(`window.__smokeView(${JSON.stringify(theme)}, ${JSON.stringify(page)})`);
           const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false }, sessionId);
           await writeFile(join(SHOTS, `${theme}-${viewport}-${page}.png`), Buffer.from(data, 'base64'));
@@ -110,15 +114,29 @@ async function captureShots(cdp, sessionId, evaluate) {
         }
       }
     }
+    /* 将来的长文案：全部占位临时换成很长的测试文本，只截 Skill 相关几页（排版与主题无关，取 cafe 一套）。 */
+    for (const [viewport, width, height, deviceScaleFactor, mobile] of [['desktop', 1280, 800, 1, false], ['mobile', 375, 812, 2, true]]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile }, sessionId);
+      await evaluate('window.__smokeLongCopy(true)');
+      try {
+        for (const page of ['skills', 'skill-new', 'skill-files', 'skill-kb', 'skill-kb-edit', 'settings', 'guide']) {
+          await evaluate(`window.__smokeView("cafe", ${JSON.stringify(page)})`);
+          const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false }, sessionId);
+          await writeFile(join(SHOTS, `long-cafe-${viewport}-${page}.png`), Buffer.from(data, 'base64'));
+          count++;
+        }
+      } finally { await evaluate('window.__smokeLongCopy(false)'); }
+    }
   } finally {
+    await evaluate('window.__smokeShotCleanup()').catch(() => {});
     await cdp.send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
     await cdp.send('Emulation.setEmulatedMedia', { features: [] }, sessionId).catch(() => {});
   }
   return count;
 }
 
-async function runPage(cdp, url, shots) {
-  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+async function runPage(cdp, url, shots, browserContextId) {
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const errors = [], warnings = [], blocked = [];
   const evaluate = async (expression) => {
@@ -187,6 +205,14 @@ async function runPage(cdp, url, shots) {
 
 async function runSuite(cdp, port) {
   let failed = false;
+  if (SUITE === 'ext') {
+    const { browserContextId } = await cdp.send('Target.createBrowserContext');
+    try {
+      const golden = await runPage(cdp, `http://127.0.0.1:${port}/tools/smoke/host.html?director-golden=1`, false, browserContextId);
+      console.log(golden.title, golden.log);
+      failed ||= !/^SMOKE PASS/.test(golden.title) || golden.errors.length > 0;
+    } finally { await cdp.send('Target.disposeBrowserContext', { browserContextId }); }
+  }
   for (const [index, [label, query]] of MODES.entries()) {
     const page = SUITE === 'card' ? 'card.html' : 'host.html';
     const outcome = await runPage(cdp, `http://127.0.0.1:${port}/tools/smoke/${page}?${query}`, SHOTS && index === 0);

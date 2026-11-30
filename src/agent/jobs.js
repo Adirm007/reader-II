@@ -25,7 +25,8 @@
       return {
         id: job.id, owner: job.owner, kind: job.kind, level: job.level, title: job.title, stage: job.stage, detail: job.detail,
         step: job.step, steps: job.steps, state: job.state, result: job.result, startedAt: job.startedAt, endedAt: job.endedAt,
-        lines: job.lines.slice(), canCancel: job.state === 'running' && typeof job.cancel === 'function', canOpen: typeof job.open === 'function'
+        lines: job.lines.slice(), canCancel: job.state === 'running' && typeof job.cancel === 'function', canOpen: typeof job.open === 'function',
+        actions: job.state === 'running' ? job.actions.map(function (item) { return { id: item.id, label: item.label }; }) : []
       };
     }
 
@@ -58,6 +59,11 @@
       return true;
     }
 
+    function actions(list) {
+      return (Array.isArray(list) ? list : []).filter(function (item) {
+        return item && typeof item.id === 'string' && typeof item.label === 'string' && typeof item.run === 'function';
+      }).map(function (item) { return { id: item.id, label: item.label, run: item.run }; });
+    }
     function start(spec) {
       var source = spec || {};
       var job = {
@@ -65,7 +71,7 @@
         owner: String(source.owner || ''), kind: String(source.kind || ''), level: source.level === 'minor' ? 'minor' : 'major',
         title: String(source.title || '后台任务').slice(0, 60), stage: String(source.stage || '').slice(0, 120), detail: String(source.detail || '').slice(0, 300),
         step: Math.max(0, Math.trunc(Number(source.step) || 0)), steps: Math.max(0, Math.trunc(Number(source.steps) || 0)),
-        state: 'running', result: '', startedAt: Date.now(), endedAt: 0, lines: [],
+        state: 'running', result: '', startedAt: Date.now(), endedAt: 0, lines: [], actions: actions(source.actions),
         cancel: typeof source.cancel === 'function' ? source.cancel : null, open: typeof source.open === 'function' ? source.open : null, timer: null
       };
       jobs.set(job.id, job);
@@ -79,6 +85,7 @@
           if (patch.detail !== undefined) job.detail = String(patch.detail).slice(0, 300);
           if (patch.step !== undefined) job.step = Math.max(0, Math.trunc(Number(patch.step) || 0));
           if (patch.steps !== undefined) job.steps = Math.max(0, Math.trunc(Number(patch.steps) || 0));
+          if (patch.actions !== undefined) job.actions = actions(patch.actions);
           emit(job, 'update');
         },
         log: function (line) {
@@ -96,6 +103,13 @@
 
     return {
       start: start,
+      act: function (id, actionId) {
+        var job = jobs.get(id);
+        var action = job && job.state === 'running' && job.actions.find(function (item) { return item.id === actionId; });
+        if (!action) return false;
+        action.run();
+        return true;
+      },
       /* 进行中的排前面，然后是刚结束的；各自从新到旧（同一毫秒里开的按先后序号分，顺序不会跳）。 */
       list: function () {
         return Array.from(jobs.values()).sort(function (left, right) {

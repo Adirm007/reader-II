@@ -1,5 +1,9 @@
 // The role-card runtime owns one controller. Message frames only display letters.
 import { ASSETS } from 'reader:assets';
+// Inlined by tools/build_core.mjs from source/expr-catalog.js (ids 1–47, the dream-tag regex and parsing).
+import { ReaderExprCatalog } from 'reader:expr';
+
+const EXPR = ReaderExprCatalog;
 
 const FRAME_ID = 'reader-core-controller';
 const OLD_BUTTON_ID = 'reader-core-launcher';
@@ -18,6 +22,19 @@ function chatKey(win) {
   const context = win.SillyTavern?.getContext?.();
   const chat = context?.getCurrentChatId?.() ?? context?.chatId;
   return `${context?.characterId ?? ''}|${chat ?? ''}`;
+}
+
+// A letter frame's own expression: the regex writes dream=序号 onto the root's data-dream-expr.
+// Letters drawn before expressions existed have no attribute and stay at 1 (the base portrait).
+function frameExpr(doc) {
+  try { return EXPR.normalizeExprId(doc?.querySelector?.('.wrapper-v9-fix')?.getAttribute('data-dream-expr') || ''); } catch { return 1; }
+}
+
+// The avatar for one letter: its expression's portrait once loaded, otherwise the base avatar.
+function letterFace(settings, expr) {
+  let face = '';
+  try { if (typeof settings.avatarFor === 'function') face = settings.avatarFor(expr) || ''; } catch { face = ''; }
+  return face || settings.avatar || '';
 }
 
 function macroText(text, win, script = false) {
@@ -45,6 +62,7 @@ function refreshHistoricalLetter(letter, settings, adoptedApi = null) {
   // one final controlled sheet for both generations, including legacy ink/summer overrides.
   for (const style of doc.head.querySelectorAll('style')) if (style !== view.style) style.disabled = true;
   const useLegacy = !settings.ui, selected = useLegacy ? ASSETS.letterViews.legacy : ASSETS.letterViews.current;
+  const expr = frameExpr(doc);
   if (view.legacy !== useLegacy) {
     const old = doc.querySelector('.wrapper-v9-fix'), template = doc.createElement('template');
     if (!old) return;
@@ -68,6 +86,7 @@ function refreshHistoricalLetter(letter, settings, adoptedApi = null) {
     card.replaceChildren(...Array.from(nextCard.childNodes)); nextCard.replaceWith(card);
     const nextOuter = next.querySelector('.outer-collapse'); if (nextOuter && outer) nextOuter.open = outer.open;
     const sign = next.querySelector('.sig-mini'); if (sign) sign.textContent = signature;
+    next.setAttribute('data-dream-expr', String(expr));
     old.replaceWith(next); body.scrollTop = scroll; view.legacy = useLegacy;
   }
   const css = selected.css + '\n' + (settings.ui ? settings.ui.css || '' : settings.extraCss || '');
@@ -77,9 +96,9 @@ function refreshHistoricalLetter(letter, settings, adoptedApi = null) {
     const art = settings.ui?.art?.[key], value = art ? 'url("' + String(art).replace(/"/g, '%22') + '")' : '';
     if (value) doc.documentElement.style.setProperty('--lv-' + key, value); else doc.documentElement.style.removeProperty('--lv-' + key);
   }
-  const avatar = doc.getElementById('char-face-img');
+  const avatar = doc.getElementById('char-face-img'), face = letterFace(settings, expr);
   avatar?.classList.add('is-in');
-  if (avatar && settings.avatar && avatar.getAttribute('src') !== settings.avatar) avatar.src = settings.avatar;
+  if (avatar && face && avatar.getAttribute('src') !== face) avatar.src = face;
   const wrapper = doc.querySelector('.wrapper-v9-fix');
   if (wrapper) wrapper.style.zoom = (settings.fontSize || 16) / (settings.defaultFontSize || 16);
   doc.querySelectorAll('.text-body-royal,.sig-mini').forEach(node => { if (settings.font?.family) node.style.fontFamily = settings.font.family; });
@@ -175,22 +194,23 @@ export function start(options = {}) {
     replace('handleTrackBtnClick', () => { void api.command('handleTrackBtnClick'); });
     // Historical portrait retries/toggle listeners remain in the retired frame. They must use
     // the shared presentation's current avatar instead of putting the pre-reset portrait back.
-    replace('getAvatarUrl', () => api.settings().avatar || '');
+    const expr = frameExpr(letterDoc);
+    replace('getAvatarUrl', () => letterFace(api.settings(), expr));
     const letter = {
-      frame, messageId, swipeId: sourceSwipe,
+      frame, messageId, swipeId: sourceSwipe, expr,
       isCurrent: () => {
         const message = win.SillyTavern?.getContext?.()?.chat?.[Number(messageId)];
         return state.key === sourceKey && (!rendered.hasMessage || !!message && message.mes === sourceText && (message.swipe_id ?? 0) === sourceSwipe);
       },
-      read: () => ({html: letterDoc.querySelector('.text-body-royal')?.innerHTML || '', signature: letterDoc.querySelector('.sig-mini')?.textContent || ''}),
+      read: () => ({html: letterDoc.querySelector('.text-body-royal')?.innerHTML || '', signature: letterDoc.querySelector('.sig-mini')?.textContent || '', expr}),
       refresh: settings => {
         letterDoc.body.classList.remove('dream-float-mode');
         if (settings.mode === 'float') frame.style.setProperty('display', 'none', 'important');
         else if (display) frame.style.setProperty('display', display, priority);
         else frame.style.removeProperty('display');
         if (letterDoc.documentElement.getAttribute('data-dream-theme') !== settings.theme) target.applyVisualTheme?.(settings.theme, false);
-        const avatar = letterDoc.getElementById('char-face-img');
-        if (avatar && settings.avatar && avatar.getAttribute('src') !== settings.avatar) avatar.src = settings.avatar;
+        const avatar = letterDoc.getElementById('char-face-img'), face = letterFace(settings, expr);
+        if (avatar && face && avatar.getAttribute('src') !== face) avatar.src = face;
         const wrapper = letterDoc.querySelector('.wrapper-v9-fix');
         if (wrapper) wrapper.style.zoom = (settings.fontSize || 16) / (settings.defaultFontSize || 16);
         letterDoc.querySelectorAll('.text-body-royal,.sig-mini').forEach(node => { if (settings.font?.family) node.style.fontFamily = settings.font.family; });
@@ -302,7 +322,21 @@ export function start(options = {}) {
       if (!letter.frame?.isConnected) { state.legacyFrames.get(letter.frame)?.restore(); state.legacyFrames.delete(letter.frame); state.letters.delete(letter); continue; }
       try { letter.refresh?.(settings); refreshHistoricalLetter(letter, settings, state.legacyFrames.has(letter.frame) ? api : null); } catch { state.legacyFrames.get(letter.frame)?.restore(); state.legacyFrames.delete(letter.frame); state.letters.delete(letter); }
     }
-    state.frame?.contentWindow?.ReaderController?.refreshEnvelope?.();
+    const controller = state.frame?.contentWindow?.ReaderController;
+    controller?.refreshEnvelope?.();
+    // Every chat change ends here (new reply, edit, swipe, delete, chat load): the lobby portrait follows
+    // the expression of the chat's last letter (getLatestExpression), so it updates even while open.
+    try { controller?.refreshLobbyArt?.(); } catch (error) { console.warn('[读者] 刷新大厅立绘', error); }
+  }
+
+  // The lobby shows the expression of the newest letter: the last registered letter of the latest floor in
+  // document order; otherwise (user message last, a reply without letters, frames not mounted yet) the last
+  // letter of the nearest earlier non-user message in the current chat; with no letter at all, 1 (calm).
+  function latestExpression() {
+    if (state.stopped) return 1;
+    const letters = api.getLetters();
+    if (letters.length) return EXPR.normalizeExprId(letters[letters.length - 1].expr);
+    return EXPR.latestFromChat(win.SillyTavern?.getContext?.()?.chat);
   }
 
   function latestMessageId() {
@@ -375,8 +409,12 @@ export function start(options = {}) {
       return live.filter(letter => String(letter.messageId) === String(messageId)).sort((left, right) => {
         const position = left.frame.compareDocumentPosition?.(right.frame) || 0;
         return position & 4 ? -1 : position & 2 ? 1 : 0;
-      }).map(letter => ({ ...letter.read(), frame: letter.frame }));
+      }).map(letter => {
+        const view = letter.read();
+        return { ...view, expr: EXPR.normalizeExprId(view?.expr ?? letter.expr), frame: letter.frame };
+      });
     },
+    getLatestExpression: latestExpression,
     setAudioFocus: (owner) => state.frame?.contentWindow?.ReaderController?.setAudioFocus?.(owner),
     openBooksea: async (action = 'maze') => {
       const app = await ensure();

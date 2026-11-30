@@ -519,6 +519,67 @@ test('压缩上下文后，先前交代的用户原话照原文带给模型，�
   assert.match(next, /按方案 A 调整世界书/);
 });
 
+test('编辑保存后，发给模型的请求就是改后的原文；改了被摘要盖住的那条，摘要作废、照原文重发', async () => {
+  const spec = '主角设定：Lv.5、特殊种族、时钟塔城平民、完全失忆、27 初始、简约核心技能';
+  const fixed = '主角设定：Lv.9、人类、王都骑士、记忆完整';
+  const large = '设定资料'.repeat(9000);
+  const { agent, run, log } = makeHost({ text: () => '已把设定资料写入 ws:/设定稿。', backend: (body, turn) => {
+    if (turn === 1) return reply({ content: '收到设定。' });
+    if (turn === 2) return reply({ tool_calls: [nativeCall('write', { path: 'ws:/设定稿', content: large })] });
+    return reply({ content: '已按设定调整。' });
+  } });
+  agent.saveModelSettings({ contextWindow: 20000 });
+  assert.equal((await run(spec)).error, '');
+  assert.equal((await run('记得核心能力方案 A')).error, '');
+  assert.ok(agent.threads.checkpoint());
+  const snapshot = (turn) => ({ chatKey: '0|chat-1', threadId: agent.threads.currentId(), originalText: turn.text });
+  const [first, , , answer] = agent.getHistory();
+  /* 没被摘要盖住的回复：摘要留着，请求里换成改后的回复。 */
+  await agent.editHistoryTurn(answer.id, '只调整了核心能力，世界书还没动。', snapshot(answer));
+  assert.equal((await run('第三问')).error, '');
+  let wire = JSON.stringify(log.backend.at(-1).body.messages);
+  assert.ok(wire.includes('只调整了核心能力，世界书还没动。'));
+  assert.ok(!wire.includes('已按设定调整。'));
+  assert.match(wire, /此前工作摘要/);
+  /* 被摘要盖住的用户原话：摘要是按旧话写的，作废；改后的原话照原文发，旧话不再出现。 */
+  await agent.editHistoryTurn(first.id, fixed, snapshot(first));
+  assert.ok(!agent.threads.checkpoint());
+  assert.equal((await run('第四问')).error, '');
+  const messages = log.backend.at(-1).body.messages;
+  wire = JSON.stringify(messages);
+  assert.ok(!wire.includes(spec));
+  assert.doesNotMatch(wire, /此前工作摘要/);
+  same(messages.slice(1, 3).map((message) => [message.role, message.content]), [['user', fixed], ['assistant', '收到设定。']]);
+});
+
+test('贴错要求→停止→改好「发送」：被停的一轮删掉，模型只收到改后的原话，答完接在同一条后面', async () => {
+  const wrong = '把王都人口改成九万';
+  const right = '只读一下王都条目，别改';
+  let host = null;
+  const { agent, run, log } = makeHost({ backend: (body, turn) => {
+    if (turn === 1) { host.stop(); return reply({ content: '正在修改……' }); }
+    return reply({ content: '王都位于北方，人口十万。' });
+  } });
+  host = agent;
+  agent.saveSettings({ toolProtocol: 'native' });
+  assert.equal((await run(wrong)).aborted, true);
+  const [user, stopped] = agent.getHistory();
+  assert.equal(stopped.interrupted, 'aborted');
+  const snapshot = { chatKey: '0|chat-1', threadId: agent.threads.currentId(), originalText: user.text };
+  await assert.rejects(agent.editHistoryTurn(stopped.id, '改回复', { ...snapshot, originalText: stopped.text }, { resend: true }), /只有用户消息/);
+  await assert.rejects(agent.editHistoryTurn(user.id, '  \n', snapshot, { resend: true }), /请输入要发送的内容/);
+  const resent = await agent.editHistoryTurn(user.id, '  ' + right + '\n', snapshot, { resend: true });
+  assert.equal(resent.text, right);
+  same(agent.getHistory().map((turn) => [turn.id, turn.text]), [[user.id, right]]);
+  const result = await run(right, { resend: user.id });
+  assert.equal(result.error, '');
+  const wire = log.backend.at(-1).body.messages;
+  same(wire.slice(1).map((message) => [message.role, message.content]), [['user', right]]);
+  assert.doesNotMatch(JSON.stringify(wire), /九万|中途停止/);
+  same(agent.getHistory().map((turn) => [turn.id === user.id, turn.role, turn.text]), [[true, 'user', right], [false, 'assistant', '王都位于北方，人口十万。']]);
+  same(log.events.filter((event) => event.type === 'final').map((event) => [event.interrupted, event.turns[0].id]), [['aborted', user.id], ['', user.id]]);
+});
+
 test('跑到一半切走聊天：原对话里仍留着用户这句，回来后模型知道那一轮没有完成', async () => {
   const { agent, run, log, ctx } = makeHost({ backend: (body, turn) => {
     if (turn === 1) { ctx.getCurrentChatId = () => 'chat-2'; return reply({ content: '好的。' }); }
@@ -594,7 +655,7 @@ test('自拍工具与助手同读当前外貌；换主题、换装和同名自�
   assert.equal((await run('发我自拍')).images.length, 1);
   assert.ok(log.backend.every(entry => entry.body.messages[0].content.includes('换上蓝披肩')));
   vars.dream_visual_theme = 'cafe';
-  assert.match(agent.personaContext().appearance.prompt, /维多利亚式/);
+  assert.match(agent.personaContext().appearance.prompt, /勃艮第酒红.*维多利亚高领/, '咖啡馆的绯红维多利亚（上游新版装扮）');
   vars.dream_appearance = 'white_hoodie';
   assert.match(agent.personaContext().appearance.prompt, /双马尾/);
   vars.dream_visual_theme = 'summer';

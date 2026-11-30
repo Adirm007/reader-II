@@ -269,7 +269,7 @@ test('letter.js：嵌套时找到酒馆主窗口，楼层号取自 iframe 属性
 
 test('一次跑完所有变换；按 7.F 的顺序拼成控制器能通过语法检查；新代码里没有酒馆宏', () => {
   const parts = C.transformUpstream();
-  assert.deepEqual(Object.keys(parts).sort(), ['adapter', 'album', 'body', 'css', 'extraSettings', 'hooks', 'legacy', 'letterScript', 'letterViews', 'prelude', 'templates', 'ui', 'uiSwitch']);
+  assert.deepEqual(Object.keys(parts).sort(), ['adapter', 'album', 'body', 'catalog', 'css', 'extraSettings', 'hooks', 'legacy', 'letterScript', 'letterViews', 'prelude', 'templates', 'ui', 'uiSwitch']);
   assert.equal(parts.legacy, legacy());
   assert.equal(parts.templates, templates());
   const controller = [
@@ -280,7 +280,9 @@ test('一次跑完所有变换；按 7.F 的顺序拼成控制器能通过语法
   assert.doesNotThrow(() => new vm.Script(parts.letterScript, { filename: 'letter.generic.js' }));
   assertNoMacro(parts.hooks, 'generic-hooks.js');
   assertNoMacro(C.sha256Shim(), 'sha256-shim.js');
-  assert.ok(!parts.body.includes('<!--DREAM_LETTER-->') && parts.body.includes('旁观札记'));
+  assert.ok(!parts.body.includes('<!--DREAM_LETTER-->') && !parts.body.includes('<!--DREAM_EXPR-->') && parts.body.includes('旁观札记'));
+  for (const view of [parts.letterViews.current, parts.letterViews.legacy]) assert.ok(!view.html.includes('<!--DREAM_EXPR-->') && view.html.includes('data-dream-expr=""'));
+  assert.ok(parts.letterScript.startsWith(parts.catalog), '轻信脚本先带上表情目录');
   for (const view of [parts.letterViews.current, parts.letterViews.legacy]) assert.ok(view.html.length > 1000 && view.css.length > 1000);
 });
 
@@ -376,4 +378,19 @@ test('锚点失效时报错，并指出是哪一处', () => {
   const template = C.loadGenericTemplate();
   assert.throws(() => C.transformTemplateSystem(up('template-system.js'), { ...template, settings: { ...template.settings, id: 'other' } }), /id 应为/);
   assert.throws(() => C.transformTemplateSystem(up('template-system.js'), { ...template, text: template.text + '\n给{{user}}' }), /记号 \{\{user\}\}/);
+});
+
+test('宿主登记的 generate_interceptor 在懒加载前就可调用', async () => {
+  const manifest = JSON.parse(read(path.join(root, 'manifest.json')));
+  const window = { requestIdleCallback() {} };
+  const document = { getElementById: () => null };
+  const code = read(path.join(root, 'index.js')).replaceAll('import.meta.url', JSON.stringify('https://host.test/index.js'));
+  vm.runInNewContext(code, { window, document, URL });
+  assert.equal(typeof window[manifest.generate_interceptor], 'function');
+  await window[manifest.generate_interceptor]([], 1024, () => assert.fail(), 'normal');
+  const args = [];
+  window.ReaderII = { ready: true };
+  window.__ReaderIICore = { prompt: { intercept: (...a) => args.push(...a) } };
+  await window[manifest.generate_interceptor](['x'], 8192, null, 'swipe');
+  assert.deepEqual(args, [['x'], 8192, null, 'swipe']);
 });

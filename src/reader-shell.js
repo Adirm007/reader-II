@@ -261,6 +261,33 @@
       try { if (app && typeof app.refreshEnvelope === 'function') app.refreshEnvelope(); } catch (error) { /* 控制器自己会报 */ }
     }
 
+    /* 大厅立绘跟着「最后一封信」的表情走：每次信件登记变动、收发消息、编辑、换候选、删楼、切聊天都会走到这里。 */
+    function refreshLobbyArt() {
+      var app = controllerApp();
+      try { if (app && typeof app.refreshLobbyArt === 'function') app.refreshLobbyArt(); } catch (error) { /* 控制器自己会报 */ }
+    }
+
+    /* ---------- 表情差分（序号表与解析在 modules.ReaderExprCatalog，上游 source/expr-catalog.js） ---------- */
+    function exprCatalog() {
+      var catalog = modules.ReaderExprCatalog;
+      return catalog && typeof catalog.normalizeExprId === 'function' ? catalog : null;
+    }
+    function normalizeExpr(raw) {
+      var catalog = exprCatalog();
+      return catalog ? catalog.normalizeExprId(raw) : 1;
+    }
+
+    /* 与上游 core-runtime.mjs 同一口径：最新楼层登记的最后一封信；最新楼层是用户消息、这轮没写信或信还没挂上时，
+     * 从聊天末尾往前找最近一条非用户消息里的最后一封信；整场都没有信时为 1（平静）。 */
+    function getLatestExpression() {
+      var catalog = exprCatalog();
+      if (!catalog || state.stopped) return 1;
+      var letters = getLetters();
+      if (letters.length) return catalog.normalizeExprId(letters[letters.length - 1].expr);
+      var ctx = context();
+      return catalog.latestFromChat(ctx && ctx.chat);
+    }
+
     function finishReady(app) {
       var resolve = resolveReady;
       resolveReady = null;
@@ -372,6 +399,7 @@
       var settings = currentSettings();
       if (settings) state.letters.forEach(function (letter) { refreshLetter(letter, settings); });
       refreshEnvelope();
+      refreshLobbyArt();
     }
 
     function registerLetter(letter) {
@@ -380,7 +408,8 @@
       var settings = currentSettings();
       if (settings) refreshLetter(letter, settings);
       refreshEnvelope();
-      return function () { if (state.letters.delete(letter)) refreshEnvelope(); };
+      refreshLobbyArt();
+      return function () { if (state.letters.delete(letter)) { refreshEnvelope(); refreshLobbyArt(); } };
     }
 
     function getLetters(messageId) {
@@ -402,7 +431,11 @@
           return position & 4 ? -1 : position & 2 ? 1 : 0;
         })
         .reduce(function (list, letter) {
-          try { list.push(Object.assign({}, letter.read(), { frame: letter.frame })); } catch (error) { /* 读不了的信跳过 */ }
+          try {
+            var view = letter.read() || {};
+            /* 每封信自己的表情序号（轻信读根节点 data-dream-expr）；悬浮读信翻页时按它换头像。 */
+            list.push(Object.assign({}, view, { expr: normalizeExpr(view.expr != null ? view.expr : letter.expr), frame: letter.frame }));
+          } catch (error) { /* 读不了的信跳过 */ }
           return list;
         }, []);
     }
@@ -457,13 +490,17 @@
       return null;
     }
 
-    function letterPage(assets, sourceHtml, ownerDocument) {
+    function letterPage(assets, sourceHtml, ownerDocument, exprRaw) {
       var view = assets.letterViews.current;
       var template = ownerDocument.createElement('template');
       template.innerHTML = macroText(view.html, false);
       var body = template.content.querySelector('.text-body-royal');
       if (!body) throw new Error('轻信视图缺少正文位置（.text-body-royal）');
       body.innerHTML = sourceHtml;
+      /* 这封信自己的表情序号（正文里的 <dream=序号>，显示钩子写在插槽的 data-reader-dream-expr 上）放到根节点，
+       * 轻信据此取差分头像；旧信没有序号，留空按 1 显示。只留数字，属性里不会混进别的东西。 */
+      var wrapper = template.content.querySelector('.wrapper-v9-fix');
+      if (wrapper) wrapper.setAttribute('data-dream-expr', String(exprRaw == null ? '' : exprRaw).replace(/[^0-9]/g, '').slice(0, 3));
       return '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         + '<style id="reader-letter-style">' + view.css + '</style></head><body>' + template.innerHTML
         + SCRIPT_OPEN + LETTER_RESIZE + SCRIPT_CLOSE + SCRIPT_OPEN + assets.letterScript + SCRIPT_CLOSE + '</body></html>';
@@ -476,6 +513,7 @@
       slot.setAttribute(MOUNTED, 'loading');
       var source = slot.querySelector(SOURCE);
       var sourceHtml = source ? source.innerHTML : '';
+      var exprRaw = slot.getAttribute('data-reader-dream-expr') || '';
       try {
         var assets = await loadAssets();
         /* 停了就留着 loading：下一个壳会把它当成没挂过的插槽。 */
@@ -488,7 +526,7 @@
         frame.setAttribute('title', '夜梦的来信');
         frame.setAttribute('scrolling', 'no');
         frame.style.cssText = 'display:block;width:100%;height:1px;border:0;background:transparent;overflow:hidden';
-        frame.srcdoc = letterPage(assets, sourceHtml, ownerDocument);
+        frame.srcdoc = letterPage(assets, sourceHtml, ownerDocument, exprRaw);
         slot.replaceChildren(frame);
         slot.setAttribute(MOUNTED, '1');
         return true;
@@ -680,6 +718,7 @@
       settings: function () { return currentSettings() || {}; },
       registerLetter: registerLetter,
       getLetters: getLetters,
+      getLatestExpression: getLatestExpression,
       notifyLetters: notifyLetters,
       refresh: notifyLetters,
       scan: scanAll,

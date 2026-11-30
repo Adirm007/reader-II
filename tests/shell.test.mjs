@@ -8,6 +8,7 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { currentLetterView, transformLetter } from '../build/controller.mjs';
+import { exprModule } from '../build.mjs';
 import { assertNoMacro, assertSyntax } from '../build/lib.mjs';
 
 /*
@@ -54,6 +55,7 @@ const FAKE_CONTROLLER = String.raw`(function () {
     command: function (name) { world.calls.push(['command', name].concat([].slice.call(arguments, 1))); return 'ok:' + name; },
     settings: function () { return settings; },
     refreshEnvelope: function () { world.envelopes += 1; },
+    refreshLobbyArt: function () { world.lobbyArt = (world.lobbyArt || 0) + 1; },
     dispose: function () { world.calls.push(['dispose', window.__readerRuntimeGeneration]); }
   };
 })();`;
@@ -67,9 +69,11 @@ const ASSETS = {
   body: '<div id="ctl-body">给 <user> 的菜单</div>',
   controller: FAKE_CONTROLLER,
   letterViews: { current: currentLetterView(up('letter-body.html'), up('reader-letter.css')) },
-  letterScript: transformLetter(up('letter.js'), { legacyLetterBody: up('legacy-letter-body.html'), legacyCss: up('legacy-reader.css') }),
+  /* 与 build/controller.mjs 相同：轻信脚本前面带上表情目录。 */
+  letterScript: up('expr-catalog.js') + '\n;\n' + transformLetter(up('letter.js'), { legacyLetterBody: up('legacy-letter-body.html'), legacyCss: up('legacy-reader.css') }),
 };
 const ROUTES = {
+  '/expr.js': exprModule(),
   '/assets.js': assetsModule(gzipSync(Buffer.from(JSON.stringify(ASSETS))).toString('base64')),
   '/assets-broken.js': assetsModule(gzipSync(Buffer.from('{"version":"broken"}')).toString('base64')),
 };
@@ -171,6 +175,7 @@ const scriptHtml = (assets) => `<!doctype html>
 <script src="/src/reader-env.js"></script>
 <script src="/src/reader-host-kit.js"></script>
 <script src="${assets}"></script>
+<script src="/expr.js"></script>
 <script src="/src/reader-shell.js"></script>
 <script>
   window.startShell = function () {
@@ -431,6 +436,48 @@ test('轻信挂载：主文档、两层嵌套的同源 iframe、后来加的楼�
     })()`);
     assert.ok(size.grown >= size.before + 1400, `内容变高时跟着变高：${JSON.stringify(size)}`);
     assert.ok(Math.abs(size.after - size.before) <= 2, `内容变矮时缩回去：${JSON.stringify(size)}`);
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+test('表情序号：插槽的 data-reader-dream-expr 写到轻信根节点，每封信各带序号；大厅取最后一封，用户楼与换候选时往前找', { skip: SKIP }, async () => {
+  const page = await openPage('/host.html');
+  try {
+    await page.evaluate('(async () => { await window.ReaderShell.ready; return true; })()');
+    await page.evaluate(`(() => {
+      const slot = (text, expr) => '<div data-reader-dream-slot="1" data-preserve-html="1" data-reader-dream-expr="' + expr + '"><div data-reader-dream-source>' + text + '</div></div>';
+      window.__world.chat.push({ mes: '<dream=2>甲</dream>旁白<dream=14>乙</dream>旁白<dream>丙</dream>', swipe_id: 0 });
+      window.__message(4, slot('甲', '2') + '旁白' + slot('乙', '14a') + '旁白' + slot('丙', ''));
+      window.__lobbyBefore = window.__world.lobbyArt || 0;
+      return true;
+    })()`);
+    await page.waitFor('window.ReaderShell.getLetters(4).length === 3');
+    const r = await page.evaluate(`(() => {
+      const frames = ${LETTER_FRAMES}.filter((frame) => frame.getAttribute('data-reader-message-id') === '4');
+      return {
+        roots: frames.map((frame) => frame.contentDocument.querySelector('.wrapper-v9-fix').getAttribute('data-dream-expr')),
+        exprs: window.ReaderShell.getLetters(4).map((letter) => letter.expr),
+        latest: window.ReaderShell.getLatestExpression(),
+        lobby: (window.__world.lobbyArt || 0) > window.__lobbyBefore,
+      };
+    })()`);
+    assert.deepEqual(r.roots, ['2', '14', ''], '只留数字；旧信没有序号');
+    assert.deepEqual(r.exprs, [2, 14, 1], '每封信各自的序号（文档顺序），旧信按 1');
+    assert.equal(r.latest, 1, '大厅取最新楼层的最后一封（这里是旧信）');
+    assert.equal(r.lobby, true, '登记信件时刷新大厅立绘');
+    const later = await page.evaluate(`(() => {
+      const w = window.__world;
+      w.chat[4].mes = '<dream=2>甲</dream>旁白<dream=14>乙</dream>';
+      w.chat.push({ mes: '用户说话', is_user: true, swipe_id: 0 });
+      const afterUser = window.ReaderShell.getLatestExpression();
+      w.chat.pop();
+      w.chat[4].mes = '换成另一个候选<dream=21>新候选</dream>';
+      w.chat[4].swipe_id = 1;
+      const afterSwipe = window.ReaderShell.getLatestExpression();
+      w.chat.length = 4;
+      return { afterUser, afterSwipe, none: window.ReaderShell.getLatestExpression() };
+    })()`);
+    assert.deepEqual(later, { afterUser: 14, afterSwipe: 21, none: 1 }, '用户楼往前找到 14；换候选后旧信失效，按聊天正文取 21；整场没有信是 1');
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });

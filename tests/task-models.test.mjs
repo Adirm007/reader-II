@@ -26,6 +26,27 @@ function fixture(handler, ctx, hostImport) {
 }
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 
+test('Skill 模型角色按包独立保存，可跟随导演和同包角色，循环配置保持原值', async () => {
+  const { gateway: g, calls, add } = fixture((url) => url.endsWith('/models')
+    ? Response.json({ data: [{ id: 'child', supported_reasoning_efforts: ['low', 'high'] }] })
+    : Response.json({ choices: [{ message: { content: '返回' } }] }));
+  const preset = add('role-base');
+  g.saveTaskConnection('director', { selected: preset.id, model: 'child' });
+  g.registerSkillModels('sample', { lead: { follow: 'director' }, second: { follow: 'lead' }, third: { follow: 'second' } });
+  assert.equal(g.getTaskConnection('skill/sample/third').selected, 'skill/sample/second');
+  g.saveTaskConnection('skill/sample/third', { effort: 'high' });
+  await g.chatTask({ messages, kind: 'skill/sample/third' });
+  assert.equal(calls.at(-1).body.model, 'child');
+  assert.equal(calls.at(-1).body.reasoning_effort, 'high');
+  assert.equal(calls.at(-1).url, 'https://role-base.test/v1/chat/completions');
+  assert.throws(() => g.saveTaskConnection('skill/sample/lead', { selected: 'skill/sample/third' }), /循环/);
+  assert.equal(g.getTaskConnection('skill/sample/lead').selected, 'director');
+  assert.throws(() => g.saveTaskConnection('skill/sample/lead', { selected: 'skill/different/lead' }), /不存在/);
+  g.registerSkillModels('sample', null);
+  assert.equal(g.getTaskConnection('skill/sample/lead').selected, 'agent');
+  assert.equal(g.getTaskConnection('skill/sample/third').effort, 'high');
+});
+
 test('智能从当前助手连接取完整模型列表，每次派发重新读取；固定分工可切另一个反代及思考档位', async () => {
   const { gateway:g, calls, add } = fixture((url, init, body) => url.endsWith('/models') ? Response.json({ data:[
     { id:'a', context_length:20000 }, { id:'worker', context_length:1000000, supported_reasoning_efforts:['low','high'] },

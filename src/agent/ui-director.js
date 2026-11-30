@@ -58,7 +58,6 @@
     var finishing = false;            /* 用户点了「完结本卷」，正在挑要留用的条目 */
     var volumeEntries = null;         /* 本卷建过档的条目（完结时列出来勾选） */
     var docsSerial = 0, prefsSerial = 0, skillSerial = { planner: 0, patrol: 0 }, chatMark = '', lastChatLabel = '';
-    var kept = Object.create(null);   /* replaceBlock 的 sticky 块：上一次画进去的 HTML（没变就不重画） */
 
     function icon(name) { return view.icon ? view.icon(name) : ''; }
     function message(error) { return String(error && error.message || error); }
@@ -76,58 +75,14 @@
       if (text && !bad) sayTimer = setTimeout(function () { sayTimer = null; say(''); }, 7000);
     }
 
-    function option(value, label, current) {
-      return '<option value="' + esc(value) + '"' + (String(current) === String(value) ? ' selected' : '') + '>' + esc(label) + '</option>';
-    }
-    function numberField(key, label, value, minimum, maximum, step) {
-      return '<label class="ra-num"><span>' + label + '</span><input type="number" inputmode="numeric" data-d="cfg.' + key + '" value="' + esc(value) + '" min="' + minimum + '" max="' + maximum + '" step="' + (step || 1) + '"></label>';
-    }
-    function selectField(key, label, options, value) {
-      return '<label class="ra-num"><span>' + label + '</span><select data-d="' + key + '">' + options.map(function (item) { return option(item[0], item[1], value); }).join('') + '</select></label>';
-    }
-    function switchField(key, checked, label, hint) {
-      return '<label class="ra-check"><input type="checkbox" data-d="' + key + '"' + (checked ? ' checked' : '') + '><span class="ra-switch" aria-hidden="true"></span><span>' + label
-        + (hint ? '<span class="ra-hint">' + hint + '</span>' : '') + '</span></label>';
-    }
-    function button(act, label, kind, disabled, extra) {
-      return '<button type="button" class="ra-btn' + (kind ? ' ' + kind : '') + '" data-act="' + act + '"' + (disabled ? ' disabled' : '') + (extra || '') + '>' + label + '</button>';
-    }
-    function fold(id, title, body, openByDefault) {
-      return '<details class="ra-fold" data-fold="' + id + '"' + (openByDefault ? ' open' : '') + '><summary>' + icon('chevron') + title + '</summary><div class="ra-fold-body">' + body + '</div></details>';
-    }
+    var controls = modules.createPanelControls(view, 'data-d', 'cfg.', restoreArmed);
+    var numberField = controls.numberField, selectField = controls.selectField, switchField = controls.switchField;
+    var button = controls.button, fold = controls.fold, replaceBlock = controls.replaceBlock;
     /* 分卷大纲的 Phase 进度条（剧情分幕：走过的、当前的、还没到的）。只用在执导中的状态卡上。 */
     function track(items) {
       return '<ol class="rd-track">' + items.map(function (item, index) {
         return '<li data-on="' + esc(item.on) + '" title="' + esc(item.title) + '"><i>' + (index + 1) + '</i><span>' + esc(item.title) + '</span></li>';
       }).join('') + '</ol>';
-    }
-
-    /*
-     * 换掉一块的内容：折叠面板开没开照原样留着。
-     * sticky 为 true 的块，内容与上一次画的一样就不动它：总导演每查一轮资料页面都会被叫来重画，
-     * 草稿预览里正往下翻的位置、展开着的折叠面板不该因此被打回原样。
-     */
-    function replaceBlock(id, html, sticky) {
-      var node = $('#' + id);
-      if (!node) return null;
-      if (sticky) {
-        var last = kept[id];
-        if (last && last.node === node && last.html === html) return node;
-        kept[id] = { node: node, html: html };
-      }
-      var opened = {};
-      if (typeof node.querySelectorAll === 'function') {
-        Array.prototype.forEach.call(node.querySelectorAll('details[data-fold]'), function (item) { opened[item.getAttribute('data-fold')] = item.open; });
-      }
-      node.innerHTML = html;
-      if (typeof node.querySelectorAll === 'function') {
-        Array.prototype.forEach.call(node.querySelectorAll('details[data-fold]'), function (item) {
-          var key = item.getAttribute('data-fold');
-          if (opened[key] !== undefined) item.open = opened[key];
-        });
-      }
-      restoreArmed(node);
-      return node;
     }
 
     /*

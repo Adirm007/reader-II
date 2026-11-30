@@ -813,7 +813,7 @@ test('提示词：模板由扩展渲染并注入（核心在最前，规则与�
   const text = '正文。<dream>「今晚的月色很好。」</dream><READER_FP_EVENT>{"event_id":"x"}</READER_FP_EVENT><UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>';
   assert.equal(prompt.stripForPrompt(text), '正文。<dream>「今晚的月色很好。」</dream>');
   assert.equal(prompt.formatForDisplay(text, { isUser: false, isReasoning: false, messageId: 1 }),
-    '正文。<div data-reader-dream-slot="1" data-preserve-html="1"><div data-reader-dream-source>今晚的月色很好。</div></div>');
+    '正文。<div data-reader-dream-slot="1" data-preserve-html="1" data-reader-dream-expr=""><div data-reader-dream-source>今晚的月色很好。</div></div>', '旧信没有序号：插槽上的序号为空，按 1 显示');
   assert.equal(prompt.formatForDisplay(text, { isUser: true, messageId: 1 }), text, '用户的话不动');
   world.context.chat.push(...Array.from({ length: 12 }, (_, index) => ({ name: 'x', is_user: index % 2 === 0, mes: '…', swipe_id: 0 })));
   assert.ok(!/data-reader-dream-slot/.test(prompt.formatForDisplay(text, { isUser: false, messageId: 1 })), '太早的楼层不挂信纸');

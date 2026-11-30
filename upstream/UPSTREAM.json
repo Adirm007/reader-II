@@ -1,9 +1,23 @@
 {
   "repository": "Adirm007/reader",
-  "commit": "7dc143973e273ce231463038d96abbaaeba5bc82",
-  "release": "2026.11.22.3",
-  "dirty": [],
-  "syncedAt": "2026-11-22T03:35:05.490Z",
+  "commit": "dd791b96facbf53b302cc8035779b7c5e7029d5d",
+  "release": "2026.11.26.1",
+  "dirty": [
+    " M source/black-author.prompt.json",
+    " M source/controller-adapter.js",
+    " M source/core-runtime.mjs",
+    " M source/legacy-body.html",
+    " M source/legacy-letter-body.html",
+    " M source/legacy-reader.js",
+    " M source/letter-body.html",
+    " M source/letter.js",
+    " M source/reader-ui-switch.js",
+    " M source/reader-ui.js",
+    " M worldbook/notes.txt",
+    " M \"worldbook/\\350\\257\\273\\350\\200\\205\\346\\240\\270\\345\\277\\203\\346\\234\\254\\344\\275\\223.txt\"",
+    "?? source/expr-catalog.js"
+  ],
+  "syncedAt": "2026-11-29T21:09:46.308Z",
   "files": {
     "LICENSE": {
       "bytes": 2109,
@@ -103,51 +117,55 @@
     },
     "source/black-author.prompt.json": {
       "bytes": 12916,
-      "sha256": "39eac3be1b9b0b8c2c7eb207082bcebe7b16678f34baac095a59e58decd60a6e"
+      "sha256": "8ffb718df32b29d52827823313ca17f3f1fdc59cff0d535ec57df4f42d1535af"
     },
     "source/booksea-album.js": {
       "bytes": 29189,
       "sha256": "951c2b039009f3fff8f9b4393c1f970e7a3efb51577bc6ab21b23f8d5f43c69b"
     },
     "source/controller-adapter.js": {
-      "bytes": 11500,
-      "sha256": "2c68e2aa62fa4d709f91805451a6693112229dc6b0787a0afc4ea3eecf14a5f3"
+      "bytes": 12414,
+      "sha256": "d9c359d114f60af14b0479425a30e437f47231d9c11b920e25377f6626dc0f0d"
     },
     "source/controller-prelude.js": {
       "bytes": 4167,
       "sha256": "8c835ff764c081205cafd0625eba9f20a3700cf9ee97e36494b212177caebd98"
     },
     "source/core-runtime.mjs": {
-      "bytes": 25911,
-      "sha256": "535d3378d99e4f51cd831628d7cbf919a7c259c0920a8ba62765a4230e1ab2d7"
+      "bytes": 28021,
+      "sha256": "a6cc057d00be0791ce995bbc5311d06a0b1a951086e02bc8f7a4b0aebf977bc8"
+    },
+    "source/expr-catalog.js": {
+      "bytes": 4305,
+      "sha256": "af9e3de66cdcfb396fab227d0ff629cffe0072e4313f1da243302c983f5a7530"
     },
     "source/extra-settings.js": {
       "bytes": 28905,
       "sha256": "f87ece2806876629f71bb570327b976b6c752f3ce91f8f31dfdad7d7788032d9"
     },
     "source/legacy-body.html": {
-      "bytes": 17223,
-      "sha256": "8197775e596d03a57b7488289efff07e8992398643ef4dff6cddc089d2942d5d"
+      "bytes": 17259,
+      "sha256": "9b0d54a457915633a9edcf3265e5065b464a832d8140940d8bee123a5c41e16b"
     },
     "source/legacy-letter-body.html": {
-      "bytes": 7257,
-      "sha256": "9a7d75f44e51a65ab97675f8d60b24069390aa5bc38ea43a68c31c1f737aad2a"
+      "bytes": 7293,
+      "sha256": "237c5814dabc97284a42d4e471fc2616442aa37dd0384a55172d0502c57f8262"
     },
     "source/legacy-reader.css": {
       "bytes": 70769,
       "sha256": "35758e4ba8beece01c754bd4fdfcd1d5f70e06e4d05b3d65c3d8caa52b5d6eeb"
     },
     "source/legacy-reader.js": {
-      "bytes": 745783,
-      "sha256": "bca854b2c17eb3c34e59b0315f41936bd778fd681adaa65cfc2292069d6fc7a9"
+      "bytes": 748584,
+      "sha256": "91f9e0e0d04f5cd659cab5ae719c854d39641a4267381a0c100bf61eef8fbcee"
     },
     "source/letter-body.html": {
-      "bytes": 4703,
-      "sha256": "41e621f6c6243eb311e0d2586f4ad0d47869676dd3c381a0e69cc6f5eae3c37e"
+      "bytes": 4739,
+      "sha256": "3e1c27af5bb8c999f0cffac82bcb32d6324cc64ef1d37585b55b714ae94af5ef"
     },
     "source/letter.js": {
-      "bytes": 12223,
-      "sha256": "788599143928340c9acd2af94598a1436aa97177713b0361e4075c6fa1ef6397"
+      "bytes": 13087,
+      "sha256": "7c65b58fae9e2b0cdcae0c7266aea56846c3cf949743953cd3fdfbad2064e9b6"
     },
     "source/reader-letter.css": {
       "bytes": 38214,
@@ -158,24 +176,24 @@
       "sha256": "491f467e1001cf3a9ecc45a38b3c728d94e5ad630c709a2ccc1154b6fddbaaa9"
     },
     "source/reader-ui-switch.js": {
-      "bytes": 14500,
-      "sha256": "948565175f80d78f31cb35d8ad83dfe593c9849ebe03639cd8539800bfbb9ee2"
+      "bytes": 15927,
+      "sha256": "955fd0eddf5109a51bc02b3de7c9ab6ef8b9768abc069566f64b0eeae02cd181"
     },
     "source/reader-ui.js": {
-      "bytes": 126907,
-      "sha256": "889646ff3955533cf34309af94d477468fb87cdc1ab87f5bd427251403779a6e"
+      "bytes": 130491,
+      "sha256": "a8dd2bb130966f889666151f9e56a83c5d77bbe16bc5ccc874cf33dd11d6ce35"
     },
     "source/template-system.js": {
       "bytes": 67122,
       "sha256": "411f010ae493060414baaada7c29556dc34351c584b7628302c5a83aca419014"
     },
     "worldbook/notes.txt": {
-      "bytes": 2036,
-      "sha256": "37781ed1d6e30e31826e0aa4e98afe956e6f7d1cf3187f4f3ca3f1e9deb5a809"
+      "bytes": 2903,
+      "sha256": "3452742378e9cfd981fa28c93d3aa80b6e1b812462ab00af88b9903d2d73ed16"
     },
     "worldbook/读者核心本体.txt": {
-      "bytes": 333765,
-      "sha256": "a76195bc1c6d8e11714d394440aaca34fd5ef506b870e8ce2ff4a9814fec94de"
+      "bytes": 339521,
+      "sha256": "c51172a63ee0c4e88decf4c39123afad1ff63dcbe047d9258fe60392c20660e7"
     }
   }
 }

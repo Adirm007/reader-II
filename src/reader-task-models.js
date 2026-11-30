@@ -24,6 +24,20 @@
 
   modules.createTaskGateway = function (d) {
     var gateway = d.gateway, cache = new Map(), textModule;
+    var skillDefaults = new Map();
+    var skillPattern = /^skill\/([a-z0-9][a-z0-9-]{1,47})\/([a-zA-Z0-9_-]+)$/;
+    function registerSkillModels(name, models) {
+      var prefix = 'skill/' + name + '/';
+      Array.from(skillDefaults.keys()).forEach(function (key) { if (key.indexOf(prefix) === 0) skillDefaults.delete(key); });
+      Object.keys(models || {}).forEach(function (role) {
+        var follow = models[role].follow || 'agent';
+        skillDefaults.set(prefix + role, ['agent', 'director', 'tavern', 'default'].includes(follow) ? follow : prefix + follow);
+      });
+    }
+    function samePackage(kind, parent) {
+      var childMatch = skillPattern.exec(kind), parentMatch = skillPattern.exec(parent);
+      return !!(childMatch && parentMatch && childMatch[1] === parentMatch[1]);
+    }
     function publicPreset(preset) {
       return preset ? { id: preset.id, name: preset.name, model: preset.model, apiurl: preset.apiurl, source: preset.source || 'openai', hasKey: !!preset.key } : null;
     }
@@ -59,15 +73,15 @@
     var DIRECTOR_KINDS = { director: '总导演', director_judge: '场记' };
     function directorKind(kind) { return Object.prototype.hasOwnProperty.call(DIRECTOR_KINDS, kind); }
     function validKind(kind) {
-      if (!/^(agent|delegate(?:\/[\w-]{1,64})?|image|video|director|director_judge)$/.test(kind)) throw new Error('未知的模型用途');
+      if (!skillPattern.test(kind) && !/^(agent|delegate(?:\/[\w-]{1,64})?|image|video|director|director_judge)$/.test(kind)) throw new Error('未知的模型用途');
     }
     function taskEffort(raw) { return EFFORTS.indexOf(raw) >= 0 ? raw : 'auto'; }
     function getConnection(kind) {
       validKind(kind);
       var stored = (d.read(TASK_KEY) || {})[kind] || {}, media = kind === 'image' || kind === 'video';
       /* 场记默认跟随总导演的连接；总导演默认跟随主助手。 */
-      var selected = String(stored.selected || (kind === 'director_judge' ? 'director' : 'agent')), dedicatedId = String(stored.dedicatedId || '');
-      if (selected === 'director' && kind !== 'director_judge') selected = 'agent';
+      var selected = String(stored.selected || skillDefaults.get(kind) || (kind === 'director_judge' ? 'director' : 'agent')), dedicatedId = String(stored.dedicatedId || '');
+      if (selected === 'director' && kind !== 'director_judge' && !skillPattern.test(kind)) selected = 'agent';
       var enabled = media ? stored.enabled === true : true;
       return { selected: selected, model: String(stored.model || ''), enabled: enabled, configured: enabled, dedicatedId: dedicatedId, effort: taskEffort(stored.effort),
         dedicated: dedicatedId ? publicPreset(getPreset(dedicatedId)) : null, presets: gateway.getAgentConnection().presets };
@@ -84,26 +98,37 @@
       var enabled = selected !== 'off' && config.enabled !== false;
       if (selected === 'off') selected = old.selected;
       /* 导演用途还可以选酒馆当前连接、默认方案；场记另可跟随总导演。 */
-      var builtin = selected === 'agent' || (directorKind(kind) && (selected === 'tavern' || selected === 'default' || (selected === 'director' && kind === 'director_judge')));
+      var skillRole = skillPattern.test(kind);
+      if (skillRole && samePackage(kind, selected)) {
+        if (!skillDefaults.has(selected)) throw new Error('模型角色不存在：' + selected);
+        followConnection(kind, selected);
+      }
+      var builtin = selected === 'agent' || (directorKind(kind) && (selected === 'tavern' || selected === 'default' || (selected === 'director' && kind === 'director_judge')))
+        || (skillRole && (['tavern', 'default', 'director'].includes(selected) || samePackage(kind, selected)));
       if (enabled && !builtin && !d.usablePreset(getPreset(selected))) throw new Error('所选独立方案已不存在或配置不完整');
       var model = String(config.model === undefined ? old.model : config.model).trim();
       if (model.length > 200) throw new Error('模型名过长');
-      table[kind] = { selected: selected, model: model, enabled: directorKind(kind) ? true : enabled, dedicatedId: dedicatedId };
-      if (directorKind(kind)) table[kind].effort = taskEffort(config.effort === undefined ? old.effort : config.effort);
+      table[kind] = { selected: selected, model: model, enabled: directorKind(kind) || skillRole ? true : enabled, dedicatedId: dedicatedId };
+      if (directorKind(kind) || skillRole) table[kind].effort = taskEffort(config.effort === undefined ? old.effort : config.effort);
       if (!d.write(TASK_KEY, table)) throw new Error('无法保存模型连接');
       return getConnection(kind);
     }
 
+    function followConnection(kind, selected) {
+      var seen = new Set([kind]), inherited = '';
+      while (selected === 'director' || samePackage(kind, selected)) {
+        if (seen.has(selected)) throw new Error('模型角色循环：' + Array.from(seen).concat(selected).join(' → '));
+        seen.add(selected);
+        var parent = getConnection(selected);
+        selected = parent.selected;
+        inherited = inherited || parent.model;
+      }
+      return { selected: selected, model: inherited };
+    }
     function target(kind, options) {
       options = options || {};
-      var config = getConnection(kind), selected = options.presetId || options.selected || config.selected;
-      var inherited = '';
-      if (selected === 'director') {
-        /* 跟随总导演：连接与模型都取它的；场记自己填了模型时仍用自己的。 */
-        var parent = getConnection('director');
-        selected = parent.selected;
-        inherited = parent.model;
-      }
+      var config = getConnection(kind), route = followConnection(kind, options.presetId || options.selected || config.selected);
+      var selected = route.selected, inherited = route.model;
       var ctx = d.context() || {}, settings = ctx.chatCompletionSettings || {};
       var current = gateway.resolveApi('agent'), main = gateway.getModelCapabilities('agent'), api;
       if (options.dedicated) {
@@ -276,7 +301,7 @@
       if (live.cacheKey !== t.cacheKey || live.model !== t.model) throw Object.assign(new Error('派发时模型连接已更换，请重试'), { code:'model_changed' });
       if (!info.supportsTextChat || d.imageModel(info.model) || d.imageChatModel(info.model)) throw new Error('所选' + (directorKind(kind) ? '导演' : '子代理') + '模型不支持文本回复');
       /* 思考档位：调用方没指定时用这个用途自己保存的（导演两档各存各的）。 */
-      var wanted = options.reasoningEffort === undefined && directorKind(kind) ? getConnection(kind).effort : options.reasoningEffort;
+      var wanted = options.reasoningEffort === undefined && (directorKind(kind) || skillPattern.test(kind)) ? getConnection(kind).effort : options.reasoningEffort;
       return { t: t, info: info, effort: info.reasoningEfforts.includes(wanted) ? wanted : 'auto' };
     }
     function taskToolSupport(kind, options) {
@@ -313,7 +338,7 @@
         generationId:options.generationId || 'reader-child', checkProviderStop:true,
         reasoningEffort:p.effort }, streamOptions(options)));
     }
-    return { getConnectionPreset:function (id) { return publicPreset(getPreset(id)); }, saveConnectionPreset:savePreset, getTaskConnection:getConnection,
+    return { registerSkillModels:registerSkillModels, getConnectionPreset:function (id) { return publicPreset(getPreset(id)); }, saveConnectionPreset:savePreset, getTaskConnection:getConnection,
       saveTaskConnection:saveConnection, listTaskModels:listModels, resolveTaskModel:resolveModel, taskToolSupport:taskToolSupport,
       chatTask:chatTask, chatTaskTools:chatTaskTools,
       generateMedia: modules.createMediaGenerator(Object.assign({}, d, { target:target, baseUrl:baseUrl })) };

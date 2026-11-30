@@ -34,11 +34,13 @@
   function normalizeRules(input) {
     return (Array.isArray(input) ? input : []).map(function (rule) {
       if (!rule || typeof rule.pattern !== 'string' || !rule.pattern.trim()) return null;
-      return {
+      var result = {
         effect: ['allow', 'ask', 'deny'].indexOf(rule.effect) >= 0 ? rule.effect : 'deny',
         action: ['read', 'write', '*'].indexOf(rule.action) >= 0 ? rule.action : '*',
         pattern: rule.pattern.trim().slice(0, 300)
       };
+      if (typeof rule.skill === 'string' && rule.skill) result.skill = rule.skill;
+      return result;
     }).filter(Boolean).slice(0, 100);
   }
 
@@ -50,7 +52,7 @@
     function compileRules(source) {
       if (source !== undefined && compiled.source === source) return compiled.rules;
       var rules = normalizeRules(source).map(function (rule) {
-        return { effect: rule.effect, action: rule.action, pattern: rule.pattern, matcher: globToRegExp(rule.pattern) };
+        return Object.assign({}, rule, { matcher: globToRegExp(rule.pattern) });
       });
       compiled = { source: source, rules: rules };
       return rules;
@@ -71,6 +73,7 @@
       var hit = null;
       for (var index = 0; index < rules.length; index += 1) {
         var rule = rules[index];
+        if (rule.skill && rule.skill !== request.skill) continue;
         if (rule.action !== '*' && rule.action !== action) continue;
         if (!(rule.matcher.test(target) || rule.pattern === request.tool)) continue;
         if (rule.effect === 'deny') return rule;   /* 禁止优先；其余取第一条匹配的 */
@@ -79,7 +82,8 @@
       return hit;
     }
 
-    function sessionKey(request) { return request.key ? 'key|' + String(request.key) : String(request.tool || '') + '|' + String(request.scope || ''); }
+    function sessionKey(request) { return (request.skill ? 'skill|' + request.skill + '|' : '') +
+      (request.key ? 'key|' + String(request.key) : String(request.tool || '') + '|' + String(request.scope || '')); }
 
     function evaluate(request) {
       var current = settings();

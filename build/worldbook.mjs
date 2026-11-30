@@ -343,6 +343,17 @@ export function transformCore(source, { version = 'dev', upstreamVersion = '?' }
   const blackAuthorProfile = loadBlackAuthorProfile();
   source = replaceRegex(source, /^<%_ \/\* DREAM_WORLDBOOK reader-core v[^\n]*\n/, `<%_ /* READER_II_WORLDBOOK core v${version} · 上游 reader-core v${upstreamVersion} */_%>\n`, '版本标记');
 
+  /* 来信序号：上游只在宿主装着认得 <dream=序号> 的正则时才让模型写序号。通用版的来信由扩展自己的显示钩子渲染
+   * （旧版酒馆用内置正则），两者都认得序号，所以总是要求写序号，不去翻宿主的正则表。 */
+  source = replaceBetween(
+    source,
+    'function _dream_expr_render_ready() {\n',
+    '\nlet _dream_expr_on = _dream_expr_render_ready();',
+    'function _dream_expr_render_ready() {\n  return true;\n}',
+    '来信序号总是可用',
+    ['globalThis.SillyTavern', 'regex_scripts', '<dream(?:'],
+  );
+
   /* 多核心管理仅原版读者需要，通用版移除 dream_core_manager 读取。 */
   source = replaceBetween(
     source,

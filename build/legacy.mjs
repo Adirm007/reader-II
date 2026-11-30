@@ -116,6 +116,8 @@ export function transformLegacy(input) {
 
   /* ---- 7. 常驻宿主接口在通用版里叫 ReaderShell（ReaderCore 是语义层） ---- */
   source = replaceExact(source, 'pW.ReaderCore', 'pW.ReaderShell', '宿主接口名', countExact(source, 'pW.ReaderCore'));
+  /* 1 号常态立绘/头像也优先走 ReaderUI.exprArt（reader-expr.pages.dev），缺失时回退原基准图。 */
+  source = patchFunction(source, 'dreamExprArt', [['if(id<=1)return \'\';', 'if(id<1)return \'\';']], '旧版表情读取允许 1 号常态');
 
   /* ---- 8. 新增的小函数 ---- */
   source = replaceExact(source, 'function hasHelperApi(){', GENERIC_HELPERS + '\nfunction hasHelperApi(){', '通用辅助函数');

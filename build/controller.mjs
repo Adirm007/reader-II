@@ -82,6 +82,43 @@ export function transformReaderUi(input) {
   s = replaceExact(s, 'sea:"书海迷宫"', 'sea:"夜梦助手"', '三套主题的书海标题', 3);
   s = replaceExact(s, '{text:"更新新闻"}', '{text:"请读者写一则旁观札记"}', '三套主题的点单文本', 3);
   s = replaceExact(s, 'name:"新闻更新"', 'name:"旁观札记"', '三套主题的菜单名', 3);
+  /* 表情差分（1–47 全量接管）：Reader-II 优先从 reader-expr.pages.dev 加载 1 号常态与 2–47 差分立绘/头像，
+   * 清单缺失或加载失败时再无缝回退到上游 reader 基准图；外观选择器的 theme/{standing|avatar}/outfit 也走同一优先路径。 */
+  s = replaceRegex(
+    s,
+    /Number\.isInteger\(([A-Za-z_$][\w$]*)\)&&\1>=2&&\1<=([A-Za-z_$][\w$]*)&&([A-Za-z_$][\w$]*)&&Number\(\3\[1\]\)===\1/,
+    (_m, id, max, hit) => `Number.isInteger(${id})&&${id}>=1&&${id}<=${max}&&${hit}&&Number(${hit}[1])===${id}`,
+    '表情清单允许 1 号常态差分',
+  );
+  let exprOnlyFn = '';
+  s = replaceRegex(
+    s,
+    /return ([A-Za-z_$][\w$]*)<=1\?([A-Za-z_$][\w$]*)\(\):([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*),\1\)\.then\(([A-Za-z_$][\w$]*)=>\7\|\|\2\(\)\)/,
+    (_m, id, baseFn, onlyFn, t, e, a, u) => {
+      exprOnlyFn = onlyFn;
+      return `return ${onlyFn}(${t},${e},${a},${id}).then(${u}=>${u}||${baseFn}())`;
+    },
+    'loadExprAsset 优先走表情图床（含 1 号常态）',
+  );
+  s = replaceRegex(
+    s,
+    /(let ([A-Za-z_$][\w$]*)=[A-Za-z_$][\w$]*\([A-Za-z_$][\w$]*,[A-Za-z_$][\w$]*\([A-Za-z_$][\w$]*\)\);)if\(\2<=1\)return"";/,
+    (_m, decl, id) => `${decl}if(${id}<1)return"";`,
+    'exprArt 允许 1 号常态走表情图床',
+  );
+  s = replaceRegex(
+    s,
+    /if\(([A-Za-z_$][\w$]*\([A-Za-z_$][\w$]*,[A-Za-z_$][\w$]*\))>1\)\{let ([A-Za-z_$][\w$]*)=([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*),"avatar",([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*)\);\2&&\(([A-Za-z_$][\w$]*)\.avatar=\2\)\}/,
+    (_m, call, face, artFn, theme, app, exprId, refresh, out) => `if(${call}>=1){let ${face}=${artFn}(${theme},${app},"avatar",${exprId},${refresh});${face}&&(${out}.avatar=${face})}`,
+    'letterArt 允许 1 号常态覆盖头像',
+  );
+  if (!exprOnlyFn) throw new Error('reader-ui.js 未捕获到 exprOnly 函数名');
+  s = replaceRegex(
+    s,
+    /(function ([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*)\)\{let [A-Za-z_$][\w$]*=\3\+"\|"\+\(\4\|\|""\),[A-Za-z_$][\w$]*=[A-Za-z_$][\w$]*\.get\([A-Za-z_$][\w$]*\);return [A-Za-z_$][\w$]*\|\|\([A-Za-z_$][\w$]*=\(async\(\)=>\{)(let [A-Za-z_$][\w$]*=[A-Za-z_$][\w$]*\[\3\];)/,
+    (_m, head, _fn, idArg, _fbArg, body) => `${head}let __ex=/^(cafe|summer|ink)\\/(standing|avatar)\\/([a-z0-9_]+)$/.exec(${idArg});if(__ex){let __eu=await ${exprOnlyFn}(__ex[1],__ex[3],__ex[2],1);if(__eu)return __eu}${body}`,
+    'load 优先从表情图床加载 1 号立绘与外观头像',
+  );
   /* section[data-reader-booksea] 的样式留着无害。 */
   residue(s, 'reader-ui.js', ['eggbooksea', 'eggcoremgr', 'eggwb', '检查更新', '核心管理', '书海', '普罗泰利西翁', '更新新闻', '新闻更新']);
   s = renameLocalKeys(s, 'reader-ui.js');
@@ -187,14 +224,29 @@ export function transformTemplateSystem(input, template = loadGenericTemplate())
 /* 上游 tools/build_core.mjs 给旧轻信视图补的样式。 */
 export const LEGACY_LETTER_EXTRA_CSS = '\n.menu-board{display:none!important}.reader-letter-compact .cafe-v20-responsive{display:none!important}.reader-letter-compact .outer-collapse:not([open]){display:block}.reader-letter-compact .flower-btn{display:block}';
 
+/* 上游信件模板有两个插槽：正文 <!--DREAM_LETTER-->，以及根节点 data-dream-expr 里的表情序号 <!--DREAM_EXPR-->。
+ * 通用版两个都由壳填（reader-shell.js 的 letterPage），模板里清空，不让 HTML 注释原样留在属性里。 */
+function emptySlots(html, label) {
+  const letter = replaceExact(html, '<!--DREAM_LETTER-->', '', label + '的正文插槽');
+  return replaceExact(letter, '<!--DREAM_EXPR-->', '', label + '的表情插槽');
+}
+
 export function legacyLetterView(legacyLetterBody, legacyCss) {
-  return { html: replaceExact(legacyLetterBody, '<!--DREAM_LETTER-->', '', '旧轻信的正文插槽'), css: legacyCss + LEGACY_LETTER_EXTRA_CSS };
+  return { html: emptySlots(legacyLetterBody, '旧轻信'), css: legacyCss + LEGACY_LETTER_EXTRA_CSS };
 }
 
 export function currentLetterView(letterBody, letterCss) {
   const css = letterCss.trim();
   if (/\$(?:\d|<)|\{\{|<\/style/i.test(css)) throw new Error('reader-letter.css 里有替换记号、宏或 </style>');
-  return { html: replaceExact(letterBody, '<!--DREAM_LETTER-->', '', '轻信的正文插槽'), css };
+  return { html: emptySlots(letterBody, '轻信'), css };
+}
+
+/* ---------- expr-catalog.js（表情差分目录 ReaderExprCatalog：序号表、来信正则与解析，原样使用） ---------- */
+/* 控制器与轻信各带一份（放在最前面），壳读的是扩展包里的 reader-expr 模块，三处同出一份上游源码。 */
+export function transformExprCatalog(input) {
+  assertNoMacro(input, 'expr-catalog.js');
+  if (/<\/script|\$\d/i.test(input)) throw new Error('expr-catalog.js 里有 </script 或 $+数字');
+  return assertSyntax(input, 'expr-catalog.generic.js');
 }
 
 const LETTER_HOST_OLD = 'var host = window.parent, frame = window.frameElement;';
@@ -240,7 +292,9 @@ export function transformUpstream({ upstream = PATHS.upstream, templates = PATHS
   const src = name => read(path.join(upstream, name));
   const css = src('legacy-reader.css');
   const legacyLetterBody = src('legacy-letter-body.html');
+  const catalog = transformExprCatalog(src('expr-catalog.js'));
   const parts = {
+    catalog,
     /* 控制器各段，按上面注释里的顺序 */
     prelude: src('controller-prelude.js'),
     ui: transformReaderUi(src('reader-ui.js')),
@@ -253,8 +307,9 @@ export function transformUpstream({ upstream = PATHS.upstream, templates = PATHS
     uiSwitch: transformUiSwitch(src('reader-ui-switch.js')),
     /* 资源（7.D 的 ASSETS 用同样的键名） */
     css,
-    body: replaceExact(transformLegacyBody(src('legacy-body.html')), '<!--DREAM_LETTER-->', '', '控制器 body 的正文插槽'),
-    letterScript: transformLetter(src('letter.js'), { legacyLetterBody, legacyCss: css }),
+    body: emptySlots(transformLegacyBody(src('legacy-body.html')), '控制器 body'),
+    /* 轻信读自己根节点的 data-dream-expr 时要用目录：放在 letter.js 前面。 */
+    letterScript: catalog + '\n;\n' + transformLetter(src('letter.js'), { legacyLetterBody, legacyCss: css }),
     letterViews: {
       current: currentLetterView(src('letter-body.html'), src('reader-letter.css')),
       legacy: legacyLetterView(legacyLetterBody, css),

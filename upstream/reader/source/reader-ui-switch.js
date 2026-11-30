@@ -18,6 +18,9 @@
   function theme() { try { var t = getVisualTheme(); return t === 'summer' || t === 'ink' ? t : 'cafe'; } catch (e) { return 'cafe'; } }
   function fresh(ov) { return !!(ov && ov.querySelector('#u4r')); }
   function safe(fn, fallback) { try { var v = fn(); return v === undefined || v === null ? fallback : v; } catch (e) { return fallback; } }
+  // The lobby portrait follows the expression of the chat's newest letter (dreamLobbyExpr in legacy-reader.js).
+  function lobbyExpr() { return safe(function () { return dreamLobbyExpr(); }, 1); }
+  function exprKey(id) { return safe(function () { return window.ReaderExprCatalog.exprKey(id); }, 'neutral'); }
   function state() {
     var app = safe(function () { return getCurrentAppearance(); }, 'default');
     // Outfit names follow the theme (summer swimsuits, ink qipao …): getAppearanceLabel knows all three sets.
@@ -30,6 +33,7 @@
       dailyOpts: safe(function () { return DLB_DAILY_OPTS.map(function (o) { return { k: o.k, nm: o.nm, pr: o.pr }; }); }, []),
       persona: { id: safe(function () { return getCurrentPersona(); }, 'reader'), label: safe(function () { return dlbPersonaShort(); }, '读者') },
       appearance: { id: app, label: appName },
+      expression: (function () { var id = lobbyExpr(); return { id: id, key: exprKey(id) }; })(),
       address: safe(function () { return getUserAddress(); }, ''),
       extraSetting: String(safe(function () { return dreamExtraSettingsLabel(); }, '未设置')),
       books: safe(function () { return dlbBookN; }, -2),
@@ -41,8 +45,8 @@
         mode: safe(function () { return playModeLabel(getPlayMode()); }, '')
       },
       gachaPrice: String(safe(function () { return dreamGachaPrice(); }, '')),
-      standing: safe(function () { return getStandingArtUrl(); }, ''),
-      avatar: safe(function () { return getAvatarUrl(); }, ''),
+      standing: safe(function () { return getStandingArtUrl(1); }, ''),
+      avatar: safe(function () { return getAvatarUrl(1); }, ''),
       personas: safe(function () { return PERSONA_ITEMS.map(function (x) { return { id: x.id, name: x.name, hint: x.hint || '' }; }); }, []),
       appearances: safe(function () { return APPEARANCE_ITEMS.map(function (x) { return { id: x.id, name: getAppearanceLabel(x.id) }; }); }, []),
       eggs: {
@@ -90,10 +94,20 @@
     dreamGachaArt = function () {
       var art = legacy.gachaArt.apply(this, arguments);
       if (!on() || typeof UI.gachaArt !== 'function') return art;
-      var current = UI.gachaArt(theme(), safe(function () { return getCurrentAppearance(); }, 'default'));
+      var current = UI.gachaArt(theme(), safe(function () { return getCurrentAppearance(); }, 'default'), lobbyExpr());
       if (current.figure) art.figure = current.figure;
       if (current.backdrop && !safe(function () { return getCurrentPersona() === 'custom'; }, false)) art.backdrop = current.backdrop;
       return art;
+    };
+  }
+  // Every chat change refreshes the lobby portrait (core-runtime → ReaderController.refreshLobbyArt); the new
+  // skeleton's [data-u4-her] follows (theme, appearance, expression) in place, the legacy #dlb-art is handled below it.
+  if (typeof refreshLobbyArt === 'function') {
+    var oldLobbyArt = refreshLobbyArt;
+    refreshLobbyArt = function () {
+      var result = oldLobbyArt.apply(this, arguments);
+      try { if (fresh(dlbOv())) UI.sync(dlbOv(), 'her'); } catch (e) {}
+      return result;
     };
   }
   function legacySkeleton(t) { return (legacy[t] || legacy.cafe)(); }
@@ -232,6 +246,12 @@
       s.extraCss = '';
       s.ui = { version: UI.version, art: ui.art, css: ui.css };
       if (ui.art.avatar && !custom) s.avatar = ui.art.avatar;
+      // Each letter asks for its own expression portrait (base portrait until it loads or when it is missing).
+      // A custom persona keeps the legacy avatarFor, which returns its own avatar URL for every expression.
+      if (!custom && typeof UI.letterAvatar === 'function') {
+        var letterTheme = s.theme || theme(), baseAvatar = s.avatar;
+        s.avatarFor = function (expr) { return UI.letterAvatar(letterTheme, appearance, expr, refreshLetters) || baseAvatar; };
+      }
       return s;
     };
   }

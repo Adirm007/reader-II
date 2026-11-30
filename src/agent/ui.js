@@ -17,7 +17,7 @@
   /* 设置页和目录使用相同的顺序。 */
   var SECTIONS = [
     ['ra-reader-card', '这张卡'], ['ra-placement-card', '正文提示词位置'], ['ra-agent-card', '助手'], ['ra-tools-card', '工具调用'], ['ra-rules-card', '权限规则'],
-    ['ra-memory-card', '记忆'], ['ra-connections-card', '模型连接'], ['ra-model-card', '主模型'], ['ra-delegation-card', '子代理'], ['ra-director-model-card', '导演模型'], ['ra-media-card', '媒体工具'], ['ra-conn-card', '插件对接'], ['ra-mcp-card', 'MCP 工具服务'], ['ra-net-card', '联网'],
+    ['ra-memory-card', '记忆'], ['ra-connections-card', '模型连接'], ['ra-model-card', '主模型'], ['ra-delegation-card', '子代理'], ['ra-director-model-card', '导演模型'], ['ra-skills-card', 'Skill 运行'], ['ra-media-card', '媒体工具'], ['ra-conn-card', '插件对接'], ['ra-mcp-card', 'MCP 工具服务'], ['ra-net-card', '联网'],
     ['ra-comp-card', '后端伴侣'], ['ra-upd-card', '版本更新'], ['ra-runs-card', '改动记录']
   ];
   var TOOL_MODE = { native: '原生调用', text: '文本协议', none: '不可用' };
@@ -132,11 +132,32 @@
     function showTurn(node, turn) {
       if (!node) return;
       node.dataset.turnId = turn.id;
-      node.__raSnapshot = { chatKey: kit.chatKey(), threadId: threads.currentId(), originalText: turn.text };
+      node.__raSnapshot = { chatKey: kit.chatKey(), threadId: threads.currentId(), originalText: turn.text, role: turn.role };
       node.classList.remove('is-editing');
       var label = turn.role === 'user' ? '编辑用户消息' : '编辑夜梦消息';
       node.innerHTML = '<div class="ra-msg-text">' + rich(turn.text) + '</div>' + mediaHtml(turn)
         + (threads.canRun() ? '<button type="button" class="ra-msg-edit" data-act="turn-edit" aria-label="' + label + '" title="' + label + '">' + icon('pencil') + '</button>' : '');
+    }
+
+    /*
+     * 「发送」要删掉这条之后的记录。只有被停止、出错留下的说明时直接发（贴错了要求→停止→改好再发）；
+     * 要删的里面有完整回复、后来说的话、生成的附件或改过资料的，先问一句。返回空串表示不用问。
+     */
+    function resendWarning(later) {
+      var replies = 0, users = 0, media = false, changes = 0;
+      later.forEach(function (turn) {
+        if (turn.role === 'user') users += 1;
+        else if (!turn.interrupted) replies += 1;
+        if ((turn.images && turn.images.length) || (turn.videos && turn.videos.length)) media = true;
+        changes += Number(turn.changes) || 0;
+      });
+      if (!users && !replies && !media && !changes) return '';
+      var parts = [];
+      if (replies) parts.push(replies + ' 条回复');
+      if (users) parts.push('你后来发的 ' + users + ' 条消息');
+      var text = '按改后的内容重新发送，会删掉这条之后的' + (parts.length ? ' ' + parts.join('和') : '记录') + (media ? '（含生成的图片或视频）' : '') + '，删掉后找不回来。';
+      if (changes) text += '\n那几轮对资料做过的 ' + changes + ' 处改动不会跟着撤回，需要的话到设置页「改动记录」里撤销。';
+      return text + '\n继续吗？';
     }
 
     async function editTurn(action, button) {
@@ -149,10 +170,39 @@
         node.classList.add('is-editing');
         node.innerHTML = '<textarea rows="4" data-turn-text aria-label="消息正文"></textarea>'
           + '<div class="ra-row"><button type="button" class="ra-btn is-small is-main" data-act="turn-save">保存</button>'
+          + (snapshot.role === 'user' ? '<button type="button" class="ra-btn is-small" data-act="turn-send" title="按改后的内容重新发送：这条之后的回复会删掉，夜梦从这里重新回答">发送</button>' : '')
           + '<button type="button" class="ra-btn is-small" data-act="turn-cancel">取消</button><span role="status" class="ra-turn-status"></span></div>';
         var field = node.querySelector('[data-turn-text]');
         field.value = snapshot.originalText;
         field.focus();
+        return;
+      }
+      if (action === 'turn-send') {
+        var status = node.querySelector('.ra-turn-status');
+        var value = node.querySelector('[data-turn-text]').value;
+        if (!value.trim()) { status.textContent = '请输入要发送的内容'; return; }
+        if (running || agent.isBusy() || loadingThreads || !threads.canRun()) { status.textContent = '请先停止本次任务再发送'; return; }
+        var turns = agent.getHistory();
+        var at = turns.findIndex(function (item) { return item.id === id; });
+        var warning = at >= 0 ? resendWarning(turns.slice(at + 1)) : '';
+        if (warning && !host.confirm(warning)) return;
+        var sendControls = node.querySelectorAll('textarea,button');
+        sendControls.forEach(function (control) { control.disabled = true; });
+        var resent;
+        try { resent = await agent.editHistoryTurn(id, value, snapshot, { resend: true }); }
+        catch (error) {
+          sendControls.forEach(function (control) { control.disabled = false; });
+          status.textContent = message(error);
+          return;
+        }
+        if (!node.isConnected || running || kit.chatKey() !== snapshot.chatKey || threads.currentId() !== snapshot.threadId) { renderHistory(); return; }
+        /* 这条之后的气泡、步骤和提示都是按改前的原话来的，跟着记录一起撤掉；这条本身回到「刚发出」的样子，答完再换回可编辑。 */
+        while (node.nextSibling) node.nextSibling.remove();
+        node.classList.remove('is-editing');
+        node.removeAttribute('data-turn-id');
+        node.__raSnapshot = null;
+        node.innerHTML = rich(resent.text);
+        send(resent.text, { id: resent.id, node: node });
         return;
       }
       var turn;
@@ -449,7 +499,8 @@
       if (event.type === 'aborted') { clearIndicator(); append('已停止。', 'ra-thought'); }
     }
 
-    async function send(textOverride) {
+    /* resend：编辑框里点了「发送」的那条（{ id, node }）。记录里它已是最后一条，就用它的气泡，不再另起一条。 */
+    async function send(textOverride, resend) {
       if (running) {
         pendingConfirms.slice().forEach(function (finish) { finish('deny'); });
         agent.stop();
@@ -460,14 +511,14 @@
       var text = String(textOverride !== undefined ? textOverride : input && input.value || '').trim();
       if (!text) return;
       if (input && textOverride === undefined) { input.value = ''; fitInput(); }
-      pendingUserNode = append(rich(text), 'ra-msg ra-user');
+      pendingUserNode = resend && resend.node.isConnected ? resend.node : append(rich(text), 'ra-msg ra-user');
       pendingInput = text;
       var log = logNode();
       if (log) log.scrollTop = log.scrollHeight;
       runningChat = kit.chatKey();
       setRunning(true);
       try {
-        var outcome = await agent.run(text, { onEvent: onAgentEvent, confirm: confirmCard, reviewPermission: reviewPermission, interactiveBudget: true });
+        var outcome = await agent.run(text, { onEvent: onAgentEvent, confirm: confirmCard, reviewPermission: reviewPermission, interactiveBudget: true, resend: resend ? resend.id : '' });
         if (outcome.busy) append(esc(outcome.answer), 'ra-thought');
       } catch (error) {
         append(esc('出错：' + message(error)), 'ra-thought');
@@ -623,11 +674,11 @@
       setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
     }
 
-    function pickFile() {
+    function pickFile(accept) {
       return new Promise(function (resolve) {
         var input = doc.createElement('input');
         input.type = 'file';
-        input.accept = '.json,application/json';
+        input.accept = accept || '.json,application/json';
         input.onchange = function () {
           var file = input.files && input.files[0];
           if (!file) { resolve(null); return; }
@@ -779,11 +830,11 @@
       /* slots = 读者的三段 + 可选槽位（导演简报）。可选槽位不随「这张卡」的开关走，旁边说明一句它什么时候才有内容。 */
       var body = (placement.slots || placement.sections).map(function (section) {
         var v = config[section.key];
-        var prefix = 'p.' + section.key + '.';
+        var prefix = 'p.' + esc(section.key) + '.';
         var positionOptions = placement.positions.map(function (entry) { return option(entry[0], entry[1], v.position); }).join('');
         var chatOnly = ' data-placement-position="4"' + (v.position === 4 ? '' : ' hidden');
-        return '<section class="ra-subcard" data-placement-section="' + section.key + '" aria-label="' + section.label + '">'
-          + switchField(prefix + 'enabled', v.enabled, section.label, section.key === 'director' ? '只在导演执导时才有内容；这张卡没启用 Reader-II 也照常注入' : '')
+        return '<section class="ra-subcard" data-placement-section="' + esc(section.key) + '" aria-label="' + esc(section.label) + '">'
+          + switchField(prefix + 'enabled', v.enabled, esc(section.label), section.key === 'director' ? '只在导演执导时才有内容；这张卡没启用 Reader-II 也照常注入' : '')
           + '<div data-placement-fields' + (v.enabled ? '' : ' hidden') + '><div class="ra-nums">'
           + '<label class="ra-num">注入位置<select data-s="' + prefix + 'position">' + positionOptions + '</select></label>'
           + numberField(prefix + 'order', '插入顺序', v.order, 0, 9999)
@@ -1071,6 +1122,11 @@
     var director = deps && (typeof deps.director === 'function' ? deps.director() : deps.director) || null;
     var directorUi = director && typeof modules.createDirectorUi === 'function'
       ? modules.createDirectorUi(env, kit, director, deps.jobs || null, { $: $, esc: esc, icon: icon, card: card }) : null;
+    var skillsUi = deps && deps.skills && modules.createSkillsUi ? modules.createSkillsUi(env, deps.skills, deps.jobs, {
+      $: $, esc: esc, icon: icon, card: card, models: modelUi, director: directorUi, chatKey: kit.chatKey, knowledge: deps.knowledge || null,
+      download: download, pickFile: pickFile, syncFloat: syncFloat, toast: toast,
+      placement: function () { showTab('settings'); gotoSection('ra-placement-card', false); }
+    }) : null;
     var guideSpyHold = 0;
     function guideScroll() { return $('[data-pane="guide"] .ra-scroll'); }
     function markGuideToc(id) {
@@ -1204,6 +1260,7 @@
         + safeSettingsSection('ra-model-card', '主模型', modelCardHtml)
         + safeSettingsSection('ra-delegation-card', '子代理', modelUi.delegationHtml)
         + (typeof modelUi.directorHtml === 'function' ? safeSettingsSection('ra-director-model-card', '导演模型', modelUi.directorHtml) : '')
+        + (skillsUi ? safeSettingsSection('ra-skills-card', 'Skill 运行', skillsUi.settingsCard) : '')
         + safeSettingsSection('ra-media-card', '媒体工具', modelUi.mediaHtml)
         + safeSettingsSection('ra-conn-card', '插件对接', connectorUi.cardHtml)
         + (netUi ? safeSettingsSection('ra-mcp-card', 'MCP 工具服务', function () { return card('ra-mcp-card', 'MCP 工具服务', '<div id="ra-mcp">' + netUi.mcpHtml() + '</div>', '立即生效'); }) : '')
@@ -1272,7 +1329,7 @@
         }
         else if (key.indexOf('m.') === 0) memoryPatch[key.slice(2)] = value;
         else if (key.indexOf('p.') === 0) {
-          var parts = key.split('.');
+          var parts = ['p', key.slice(2, key.lastIndexOf('.')), key.slice(key.lastIndexOf('.') + 1)];
           var section = placements[parts[1]] || (placements[parts[1]] = {});
           section[parts[2]] = value;
           if (!invalid && !input.closest('[hidden]')) {
@@ -1307,12 +1364,14 @@
       if (jobFloat && typeof jobFloat.sync === 'function') { try { jobFloat.sync(); } catch (error) { /* 浮窗出错不影响窗口 */ } }
     }
 
-    function showTab(next) {
+    function showTab(next, skillName) {
+      if (next === 'skills') next = 'director';
       tab = TABS.indexOf(next) >= 0 ? next : 'chat';
       if (!overlay) return;
       overlay.querySelectorAll('.ra-tab').forEach(function (button) { button.setAttribute('aria-selected', String(button.getAttribute('data-tab') === tab)); });
       overlay.querySelectorAll('.ra-pane').forEach(function (pane) { pane.classList.toggle('is-on', pane.getAttribute('data-pane') === tab); });
-      if (directorUi) { try { if (tab === 'director') directorUi.show(); else directorUi.hide(); } catch (error) { env.console.error('[ReaderII] 导演页渲染失败', error); } }
+      if (skillsUi) { if (tab === 'director') skillsUi.show(skillName); else skillsUi.hide(); }
+      else if (directorUi) { try { if (tab === 'director') directorUi.show(); else directorUi.hide(); } catch (error) { env.console.error('[ReaderII] 导演页渲染失败', error); } }
       else if (tab === 'director') {
         var directorPane = $('[data-pane="director"] .ra-scroll');
         if (directorPane) directorPane.innerHTML = card('rd-status-card', '导演', '<p class="ra-note">分卷导演还没有就绪。</p>');
@@ -1371,7 +1430,7 @@
       overlay.innerHTML = '<div class="ra-shell" tabindex="-1" autofocus><header class="ra-head">'
         + '<button type="button" class="ra-back" data-act="back-lobby" title="回到彩蛋服务台" hidden>' + icon('back') + '<span>服务台</span></button>'
         + '<div class="ra-id"><span class="ra-seal" aria-hidden="true"><i>夜</i><i>梦</i></span><div class="ra-name"><b>九十九夜梦</b><i id="ra-persona">READER AGENT</i></div></div>'
-        + '<nav class="ra-tabs" role="tablist"><button type="button" class="ra-tab" role="tab" data-tab="chat">对话</button><button type="button" class="ra-tab" role="tab" data-tab="director">导演</button><button type="button" class="ra-tab" role="tab" data-tab="memory">记忆</button><button type="button" class="ra-tab" role="tab" data-tab="settings">设置</button><button type="button" class="ra-tab" role="tab" data-tab="guide">说明</button></nav>'
+        + '<nav class="ra-tabs" role="tablist"><button type="button" class="ra-tab" role="tab" data-tab="chat">对话</button><button type="button" class="ra-tab" role="tab" data-tab="director">Skill</button><button type="button" class="ra-tab" role="tab" data-tab="memory">记忆</button><button type="button" class="ra-tab" role="tab" data-tab="settings">设置</button><button type="button" class="ra-tab" role="tab" data-tab="guide">说明</button></nav>'
         + '<button type="button" class="ra-close" data-act="close" aria-label="关闭，回到聊天" title="关闭，回到聊天">' + icon('close') + '</button></header>'
         + '<section class="ra-pane" data-pane="chat"><div class="ra-threads"><label for="ra-thread-select">对话</label><select id="ra-thread-select" aria-label="按所属卡切换对话"></select>'
         + '<button type="button" class="ra-btn is-small" data-act="thread-new">新建</button><button type="button" class="ra-btn is-small" data-act="thread-delete">删除</button></div>'
@@ -1380,7 +1439,7 @@
         + '<div class="ra-input"><textarea id="ra-text" rows="1" aria-label="对夜梦说的话" placeholder="' + (touch ? '想问什么、想让我做什么，直接说。' : '想问什么、想让我做什么，直接说。Enter 发送，Shift+Enter 换行') + '"></textarea><button type="button" class="ra-btn is-main" id="ra-send">发送</button></div>'
         + '<div class="ra-foot"><div class="ra-tags"><span id="ra-foot-text"></span><button type="button" class="ra-tag" id="ra-tool-mode" data-act="goto-tools" data-mode="none">工具：不可用</button></div>'
         + '<button type="button" class="ra-btn is-small is-ghost" data-act="clear">清空对话</button></div></section>'
-        + '<section class="ra-pane" data-pane="director"><div class="ra-scroll"></div><div class="rd-bar" hidden><span class="ra-status" data-ra-status="director" role="status"></span></div></section>'
+        + '<section class="ra-pane" data-pane="director">' + (skillsUi ? '<div class="ra-threads"><label for="rk-skill-select">Skill</label><select id="rk-skill-select" data-k="selected"></select><button type="button" class="ra-btn is-small" data-act="skill-new">新建</button></div>' : '') + '<div id="rk-director" class="ra-scroll"></div><div id="rk-detail" class="ra-scroll" hidden></div><div class="rd-bar" hidden><span class="ra-status" data-ra-status="director" role="status"></span></div><div class="rd-bar" hidden><span id="rk-note" class="ra-status" role="status"></span></div></section>'
         + '<section class="ra-pane" data-pane="memory"><div class="ra-scroll"></div></section>'
         + '<section class="ra-pane" data-pane="settings"><div class="ra-set"><nav class="ra-toc" aria-label="设置目录"></nav><div class="ra-scroll"></div></div>'
         + '<div class="ra-savebar"><span class="ra-status" data-ra-status="settings" role="status"></span><span class="ra-dirty" hidden>有改动还没保存</span>'
@@ -1413,11 +1472,12 @@
         else if (action === 'guide-jump') {
           var jumpTab = actor.getAttribute('data-tab-target') || 'settings';
           var jumpSection = actor.getAttribute('data-section');
-          showTab(jumpTab);
+          showTab(jumpTab, jumpTab === 'director' ? 'volume-director' : undefined);
           if (jumpTab === 'settings' && jumpSection) gotoSection(jumpSection, false);
         }
         else if (action === 'goto-tools') { showTab('settings'); gotoSection('ra-tools-card', false); }
         else if (action === 'save-settings') saveSettingsFromForm();
+        else if (action.indexOf('skill-') === 0 && skillsUi) skillsUi.action(action, actor);
         else if (action.indexOf('dir-') === 0) { if (directorUi) directorUi.action(action, actor); }
         else if (action === 'card-toggle') cardToggle(actor);
         else if (action === 'probe-tools') probeTools(actor);
@@ -1434,6 +1494,7 @@
       overlay.addEventListener('change', function (event) {
         if (event.target.id === 'ra-thread-select') { threadAction('select', event.target.value); return; }
         /* 导演页的控件自成一套（data-d），不走设置页的「有改动还没保存」。 */
+        if (skillsUi && skillsUi.change(event.target)) return;
         if (directorUi && directorUi.change(event.target)) return;
         modelUi.change(event.target);
         if (event.target.closest('#ra-model-fields')) $('#ra-model-fields').dataset.edited = '1';
@@ -1449,6 +1510,7 @@
       overlay.addEventListener('input', function (event) {
         if (netUi && event.target.id === 'ra-net-token') { netUi.tokenInput(event); return; }
         if (event.target.id === 'ra-text') { fitInput(); return; }
+        if (skillsUi && skillsUi.input(event.target)) return;
         if (directorUi && event.target.closest && event.target.closest('[data-pane="director"]')) { directorUi.input(event.target); return; }
         modelUi.input(event.target);
         if (event.target.closest('#ra-model-fields')) $('#ra-model-fields').dataset.edited = '1';
@@ -1478,7 +1540,7 @@
        */
       overlay.addEventListener('close', function () {
         if (overlay && overlay.open) return;
-        if (directorUi) directorUi.hide();
+        if (skillsUi) skillsUi.hide(); else if (directorUi) directorUi.hide();
         syncFloat();
       });
       /* scroll 事件不冒泡，直接挂在设置页与说明页的滚动容器上。 */
@@ -1489,7 +1551,7 @@
       doc.body.appendChild(overlay);
     }
 
-    function open(target) {
+    function open(target, skillName) {
       if (!doc || !doc.createElement) throw new Error('当前环境无法打开夜梦助手');
       var stale = doc.getElementById(OVERLAY_ID);
       if (stale && stale !== overlay) stale.remove();
@@ -1501,7 +1563,7 @@
         try { overlay.showModal(); } catch (error) { overlay.setAttribute('open', ''); }
       }
       if (!running) refreshThreads(true);
-      showTab(target || tab);
+      showTab(target || tab, target === 'director' ? 'volume-director' : skillName);
       syncFloat();
       /* <dialog> 打开时会把焦点给第一枚按钮（「服务台」），上面就多出一圈焦点框。对话页的焦点已经在输入框里；
          别的页（以及触屏，不该弹键盘）把焦点放在外框上，按 Tab 再进到第一个控件。 */
@@ -1538,7 +1600,7 @@
       if (!overlay) return;
       if (permissionReview) permissionReview(false);
       try { if (overlay.open && typeof overlay.close === 'function') overlay.close(); else overlay.removeAttribute('open'); } catch (error) { overlay.removeAttribute('open'); }
-      if (directorUi) directorUi.hide();
+      if (skillsUi) skillsUi.hide(); else if (directorUi) directorUi.hide();
       syncFloat();
     }
 
@@ -1546,6 +1608,7 @@
       pendingConfirms.slice().forEach(function (finish) { finish('deny'); });
       unsubscribe.forEach(function (stop) { try { stop(); } catch (error) { /* ignore */ } });
       unsubscribe = [];
+      if (skillsUi) skillsUi.dispose();
       if (directorUi) { try { directorUi.dispose(); } catch (error) { /* ignore */ } }
       close();
       if (overlay) overlay.remove();
@@ -1559,6 +1622,7 @@
       /* 状态浮窗要知道的三件事：窗口的外框（开着时它停靠在里面）、当前在哪一页、用的哪套主题。 */
       shell: function () { return overlay && overlay.open ? $('.ra-shell') : null; },
       currentTab: function () { return tab; },
+      skillOwner: function () { return skillsUi ? skillsUi.owner() : 'director'; },
       theme: themeName
     };
   }

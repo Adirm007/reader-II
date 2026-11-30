@@ -19,6 +19,10 @@
   var HIDE_FLOAT_KEY = 'dream_hide_persistent_float', lastMailFingerprint = null;
   function hidePersistentFloat() { return gLS(HIDE_FLOAT_KEY, 'off') === 'on'; }
   function currentLetters() { return window.__readerHostApi?.getLetters() || []; }
+  // Float-reader pages keep each letter's own expression, so paging through one reply switches the portrait too.
+  function floatLetters(letters) {
+    return letters.map(function (letter, index) { return { c: letter.html, s: letter.signature, idx: index, ifr: letter.frame, expr: letter.expr }; });
+  }
   function syncFloatSetting() {
     var hidden = hidePersistentFloat();
     pD.querySelectorAll('[data-dlb="egghidefloat"]').forEach(function (row) {
@@ -47,9 +51,9 @@
         event.preventDefault(); openFP();
       });
     }
-    var fingerprint = JSON.stringify([api.getLatestMessageId(), letters.map(function (letter) { return [letter.html, letter.signature]; })]);
+    var fingerprint = JSON.stringify([api.getLatestMessageId(), letters.map(function (letter) { return [letter.html, letter.signature, letter.expr]; })]);
     if (fingerprint !== lastMailFingerprint) { lastMailFingerprint = fingerprint; pW.__dread = false; }
-    pW.__dl = floating ? letters.map(function (letter, index) { return { c: letter.html, s: letter.signature, idx: index, ifr: letter.frame }; }) : [];
+    pW.__dl = floating ? floatLetters(letters) : [];
     pW.__dmid = api.getLatestMessageId();
     envelope.title = floating && letters.length ? '查看夜梦的来信' : '打开九十九夜梦的菜单';
     envelope.setAttribute('aria-label', envelope.title);
@@ -73,9 +77,7 @@
   dreamLobbyFresh = function () {};
   var selectedLetterMessage = null;
   validateLetterData = function () {
-    pW.__dl = (window.__readerHostApi?.getLetters(selectedLetterMessage) || []).map(function (letter, index) {
-      return { c: letter.html, s: letter.signature, idx: index, ifr: letter.frame };
-    });
+    pW.__dl = floatLetters(window.__readerHostApi?.getLetters(selectedLetterMessage) || []);
   };
   function closeFloatLetters() {
     var old = pD.getElementById('dfo');
@@ -133,8 +135,10 @@
     toggleMenu: openDreamLobby, openDreamLobby: openDreamLobby, openBookshelf: openBookshelf,
     openChessGame: openChessGame, openDreamGallery: openDreamGallery };
   function settings() {
+    // avatar is the base portrait (expression 1); avatarFor(expr) is the letter's own expression portrait, which
+    // falls back to the base one until it has loaded or when it is missing (and is the custom avatar for a custom persona).
     return { theme: getVisualTheme(), mode: gLS(DK, 'inline'), hidePersistentFloat: hidePersistentFloat(), autoUnseal: gLS(AK, 'off') === 'on',
-      address: getUserAddress() || dreamStUserName(), avatar: getAvatarUrl(), font: getFontObj(getCurrentFontId()),
+      address: getUserAddress() || dreamStUserName(), avatar: getAvatarUrl(1), avatarFor: function (expr) { return getAvatarUrl(expr); }, font: getFontObj(getCurrentFontId()),
       fontSize: getCurFSZ(), defaultFontSize: DEF_FSZ, playing: !!(audio && !audio.paused),
       extraCss: ['dream-ink-native-v1','dream-theme-fix'].map(function (id) { return document.getElementById(id)?.textContent || ''; }).join('\n') };
   }
@@ -181,6 +185,15 @@
     },
     settings: settings,
     refreshEnvelope: refreshEnvelope,
+    // core-runtime calls this after every chat change: the lobby portrait follows the last letter's expression.
+    refreshLobbyArt: function () {
+      if (!window.__readerControllerAlive) return;
+      refreshLobbyArt();
+      // An open float reader keeps the portrait of the page being read (its art may have just arrived).
+      var reader = pD.getElementById('dfo');
+      if (reader && reader.__dreamFace) reader.__dreamFace();
+    },
+    latestExpression: function () { return dreamLobbyExpr(); },
     openBooksea: openBooksea,
     setAudioFocus: setAudioFocus,
     dispose: function () {

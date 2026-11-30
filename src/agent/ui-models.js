@@ -30,9 +30,9 @@
       return html;
     }
     function field(label, control) { return '<label class="ra-model-field"><span>' + label + '</span>' + control + '</label>'; }
-    function modelPicker(model, required) {
-      return '<div class="ra-model-picker">' + field(required ? '模型名称' : '使用的模型', '<input data-model-name type="text" maxlength="200" spellcheck="false" placeholder="' + (required ? '模型 ID 或代理别名' : '留空沿用连接模型，可填代理别名') + '" value="' + esc(model || '') + '">')
-        + '<button type="button" class="ra-btn is-small" data-act="models-fetch">拉取模型列表</button>'
+    function modelPicker(model, required, skill) {
+      return '<div class="ra-model-picker">' + field(required ? '模型名称' : '使用的模型', '<input data-model-name type="text" maxlength="200" spellcheck="false"' + (skill ? ' data-k="model"' : ' placeholder="' + (required ? '模型 ID 或代理别名' : '留空沿用连接模型，可填代理别名') + '"') + ' value="' + esc(model || '') + '">')
+        + '<button type="button" class="ra-btn is-small" data-act="' + (skill ? 'skill-model-fetch' : 'models-fetch') + '">拉取模型列表</button>'
         + '<select data-model-results aria-label="从接口返回的模型中选择" hidden></select>'
         + '<span class="ra-note" data-model-hint role="status"></span></div>';
     }
@@ -143,14 +143,23 @@
       return '当前使用 · ' + (model || (config.selected === 'agent' || (parent && parent.selected === 'agent') ? activeModel() : '所选连接的默认模型'))
         + (config.effort && config.effort !== 'auto' ? ' · 思考 ' + config.effort : '');
     }
-    function directorHtml() {
-      var html = DIRECTOR_KINDS.map(function (item) {
-        var kind = item[0], config = llm.getTaskConnection(kind);
-        return '<fieldset class="ra-role" data-editor="' + kind + '"><legend>' + item[1] + '</legend><p class="ra-note">' + item[2] + '</p>'
-          + '<div class="ra-model-grid">' + field('连接', '<select data-source-select data-preset-options="' + kind + '">' + presetOptions(config.selected, directorBase(kind)) + '</select>')
-          + modelPicker(config.model, false) + field('思考档位', '<select data-director-effort>' + choices(EFFORT, config.effort || 'auto') + '</select>')
-          + '<div class="ra-row"><button type="button" class="ra-btn is-small" data-act="models-director-save">应用' + item[1] + '设置</button><span class="ra-note" data-director-status>' + esc(directorStatus(kind, config)) + '</span></div></div></fieldset>';
+    function roleFields(kind, title, note, base, skill) {
+      var config = llm.getTaskConnection(kind);
+      return '<fieldset class="ra-role" data-editor="' + esc(kind) + '"><legend>' + esc(title) + '</legend>' + (note ? '<p class="ra-note">' + esc(note) + '</p>' : '')
+        + '<div class="ra-model-grid">' + field('连接', '<select data-source-select' + (skill ? ' data-k="connection"' : '') + ' data-preset-options="' + esc(kind) + '">' + presetOptions(config.selected, base) + '</select>')
+        + modelPicker(config.model, false, skill) + field('思考档位', '<select ' + (skill ? 'data-k="effort"' : 'data-director-effort') + '>' + choices(EFFORT, config.effort || 'auto') + '</select>')
+        + (skill ? '' : '<div class="ra-row"><button type="button" class="ra-btn is-small" data-act="models-director-save">应用' + esc(title) + '设置</button><span class="ra-note" data-director-status>' + esc(directorStatus(kind, config)) + '</span></div>') + '</div></fieldset>';
+    }
+    function skillRoles(name, roles) {
+      var prefix = 'skill/' + name + '/';
+      return Object.keys(roles || {}).map(function (role) {
+        var base = Object.assign({ director: '跟随总导演' }, directorBase('director'));
+        Object.keys(roles).forEach(function (parent) { if (parent !== role) base[prefix + parent] = '跟随 ' + parent; });
+        return roleFields(prefix + role, role, '', base, true);
       }).join('');
+    }
+    function directorHtml() {
+      var html = DIRECTOR_KINDS.map(function (item) { return roleFields(item[0], item[1], item[2], directorBase(item[0]), false); }).join('');
       return view.card('ra-director-model-card', '导演模型', '<p class="ra-note">分卷导演（「导演」页）用的两个模型。导演不随「这张卡」的开关走，在任何聊天里都可以单独启用。</p>' + html, '单独保存');
     }
     function presetValue(box) {
@@ -263,6 +272,11 @@
       } catch (error) { view.toast(String(error && error.message || error), true); }
     }
     return { connectionsHtml: connectionsHtml, delegationHtml: delegationHtml, mediaHtml: mediaHtml, directorHtml: directorHtml, readDelegation: readDelegation,
+      skillRoles: skillRoles, fetchSkillModels: function (actor) { return fetchModels(actor, actor.closest('[data-editor]')); },
+      saveSkillRole: function (box) {
+        return llm.saveTaskConnection(box.dataset.editor, { selected: box.querySelector('[data-source-select]').value,
+          model: box.querySelector('[data-model-name]').value.trim(), effort: box.querySelector('[data-k="effort"]').value });
+      },
       syncMode: syncMode, refreshStatus: refreshStatus, change: change, input: input, action: action, effortOptions: function (value) { return choices(EFFORT, value); } };
   }
   modules.createModelUi = createModelUi;

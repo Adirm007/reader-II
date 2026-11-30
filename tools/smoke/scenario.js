@@ -198,6 +198,57 @@ async function main() {
     assert(/人口三十万/.test(capital()), '被拒绝的修改还是写进去了');
   });
 
+  await step('编辑框「发送」：停止后改好要求重发，被停的一轮删掉，模型收到改后的原话', async () => {
+    const wrong = '贴错的要求：把王都改名为南都';
+    const right = '改好的要求：只读一下王都条目';
+    const answer = '按改好的要求看过了，王都位于北方。';
+    let release = null;
+    mock.replies.push(() => new Promise((resolve) => { release = resolve; }));
+    (await until(() => $('#ra-text:not(:disabled)'), '输入框')).value = wrong;
+    $('#ra-send').click();
+    await until(() => release && $('#ra-send').textContent === '停止', '开始运行');
+    $('#ra-send').click();
+    release('（停止之后才到的回复）');
+    await until(() => !agent.isBusy(), '停止本轮', 15000);
+    await sleep(60);
+    const stopped = agent.getHistory().slice(-2);
+    assert(stopped[0].text === wrong && stopped[1].interrupted === 'aborted', '停止后没有留下原话与停止说明');
+    const node = Array.from(document.querySelectorAll('#ra-log .ra-user[data-turn-id]')).at(-1);
+    assert(node.dataset.turnId === stopped[0].id, '被停的那条没有变成可编辑');
+    const aiNode = Array.from(document.querySelectorAll('#ra-log .ra-ai[data-turn-id]')).at(-1);
+    aiNode.querySelector('[data-act="turn-edit"]').click();
+    assert(!aiNode.querySelector('[data-act="turn-send"]'), '夜梦的消息不该有「发送」');
+    aiNode.querySelector('[data-act="turn-cancel"]').click();
+    const asked = [];
+    const realConfirm = window.confirm;
+    window.confirm = (text) => { asked.push(String(text)); return true; };
+    try {
+      node.querySelector('[data-act="turn-edit"]').click();
+      node.querySelector('textarea').value = right;
+      mock.replies.push(answer);
+      const before = mock.llmCalls.length;
+      node.querySelector('[data-act="turn-send"]').click();
+      await until(() => mock.llmCalls.length > before && !agent.isBusy() && node.querySelector('[data-act="turn-edit"]'), '重新发送这一轮', 15000);
+      assert(!asked.length, '只删停止说明时不该再问：' + asked.join(' / '));
+      const sent = mock.llmCalls[before];
+      assert(sent.at(-1).role === 'user' && sent.at(-1).content === right, '模型收到的最后一条不是改后的要求');
+      assert(!JSON.stringify(sent).includes(wrong) && !/中途停止/.test(JSON.stringify(sent)), '模型仍收到旧要求或停止说明');
+      const tail = agent.getHistory().slice(-2);
+      assert(tail[0].id === stopped[0].id && tail[0].text === right && tail[1].text === answer, '重发后的记录不对');
+      assert(!$('#ra-log').textContent.includes(wrong) && $('#ra-log').textContent.includes(answer), '面板里的消息不对');
+      /* 后面已有完整回复时先问一句；取消就什么都不动。 */
+      node.querySelector('[data-act="turn-edit"]').click();
+      node.querySelector('textarea').value = '不会发出去的修改';
+      window.confirm = (text) => { asked.push(String(text)); return false; };
+      node.querySelector('[data-act="turn-send"]').click();
+      await sleep(60);
+      assert(asked.length === 1 && /1 条回复/.test(asked[0]), '要删完整回复时没有先确认：' + asked.join(' / '));
+      assert(mock.llmCalls.length === before + 1 && agent.getHistory().slice(-1)[0].text === answer, '取消确认后仍然改动了记录');
+      node.querySelector('[data-act="turn-cancel"]').click();
+      assert(node.querySelector('.ra-msg-text').textContent === right, '取消后原文有误');
+    } finally { window.confirm = realConfirm; }
+  });
+
   await step('对话：从受阻操作进入权限档位，保存后返回原任务', async () => {
     const previous = agent.getSettings().mode;
     agent.saveSettings({ mode: 'readonly' });
@@ -806,6 +857,136 @@ async function main() {
     assert(director.injectable(), '恢复之后应当可以注入');
   });
 
+  await step('Skill 编辑、热重载、楼层钩子、待批准、改动撤销与生成前槽位', async () => {
+    const api = window.ReaderII.skills, ctx = window.SillyTavern.getContext();
+    const name = 'smoke-skill', result = '测试·模型输出', old = agent.getSettings();
+    await api.ready();
+    if (api.get(name)) await api.remove(name);
+    const edit = (box, v) => { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })); };
+    const click = (act) => $('[data-act="skill-' + act + '"]').click();
+    try {
+      agent.open('director');
+      assert($('#rk-skill-select').options[0].value === 'volume-director' && $('#rd-status-card') && $('#rd-config-card'), '导演必须在首位');
+      click('new'); edit($('[data-k="name"]'), name); edit($('[data-k="title"]'), '冒烟 Skill'); click('create');
+      await until(() => $('#rk-files-card') && $('#rk-skill-select').value === name, '创建与选中');
+      const file = () => $('#rk-files-body textarea[data-path="skill.json"]');
+      const manifest = JSON.parse(file().value);
+      manifest.settings = [{ key: 'limit', type: 'number', label: '条数', default: 3 }];
+      manifest.models = { main: { follow: 'agent' } };
+      manifest.slots = [{ key: 'note', label: '试验槽位', position: 4, depth: 1, order: 250 }];
+      manifest.hooks = [
+        { id: 'receive', on: 'after_reply', steps: [
+          { id: 'read', type: 'llm', model: 'main', system: ['测试·系统段'], user: ['测试·本楼'], output: 'text' },
+          { id: 'save', type: 'set_var', path: 'var:/chat.json#/skillSmokeResult', value: '${steps.read}' }
+        ] },
+        { id: 'before', on: 'before_generation', steps: [{ id: 'put', type: 'inject', slot: 'note', text: '测试·注入' }] }
+      ];
+      manifest.actions = [{ id: 'review', label: '检查', steps: [{ id: 'confirm', type: 'confirm', label: '等待确认' }] }];
+      file().closest('details').open = true;
+      edit(file(), '{'); click('save');
+      await until(() => /skill\.json/.test($('#rk-errors')?.textContent || ''), '文件校验报错');
+      edit(file(), JSON.stringify(manifest, null, 2)); click('save');
+      await until(() => api.get(name)?.manifest.hooks.length === 2 && $('#rk-flow-card').textContent.includes('after_reply'), '钩子热重载');
+      agent.saveSettings({ mode: 'card', approval: 'ask' });
+      $('[data-k="global"]').click();
+      await until(() => api.status(name).enabled, '全局启用');
+      mock.replies.push(result);
+      mock.chat.push({ name: '艾琳', is_user: false, mes: '测试·冒烟楼层' });
+      await ctx.eventSource.emit(ctx.eventTypes.MESSAGE_RECEIVED, mock.chat.length - 1, 'normal');
+      await until(() => $('[data-act="skill-approve"]'), '后台待批准', 12000);
+      assert(!ctx.chatMetadata.variables.skillSmokeResult, '批准前发生了写入');
+      click('approve');
+      await until(() => ctx.chatMetadata.variables.skillSmokeResult === result, '批准后继续改写聊天变量');
+      await until(() => $('#rk-run-card').textContent.includes(result), '运行记录里可见模型回复');
+      await ctx.eventSource.emit(ctx.eventTypes.GENERATION_AFTER_COMMANDS, 'normal', {}, false);
+      await until(() => Object.values(mock.prompts).some(p => p.text === '测试·注入'), '旧宿主注入自定义槽位');
+      agent.open('settings');
+      const undo = await until(() => Array.from(document.querySelectorAll('#ra-runs .ra-run')).find(el => el.textContent.includes(name + ' · receive'))?.querySelector('[data-act="undo-run"]'), 'Skill 改动记录');
+      undo.click();
+      await until(() => !ctx.chatMetadata.variables.skillSmokeResult, '撤销变量写入');
+      agent.open('skills');
+      assert($('#rk-skill-select').value === name, 'Skill 页面别名应恢复原选择');
+      agent.open('director');
+      assert($('#rk-skill-select').value === 'volume-director', '导演入口应回到导演');
+    } finally {
+      if (api.get(name)) await api.enable(name, 'global', false);
+      agent.open('director');
+      agent.saveSettings(old);
+    }
+  });
+
+  await step('助手技能：来源、新建、热重载、停用、覆盖内置与恢复、导出导入、删除、打开行为包', async () => {
+    const kb = window.ReaderII.knowledge, vfs = window.ReaderII.vfs, runtime = window.ReaderII.skills, ui = window.ReaderII.agent;
+    const name = 'smoke-kb', pack = 'smoke-kb-pack';
+    const edit = (box, v) => { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })); };
+    const act = (a, v) => Array.from(document.querySelectorAll('[data-act="skill-' + a + '"]')).find((el) => v === undefined || el.dataset.value === v);
+    const row = (n) => document.querySelector('#rk-kb-list .ra-item[data-kb="' + n + '"]');
+    const kind = (n) => row(n)?.querySelector('.ra-badge')?.textContent || '';
+    /* 导出走下载、导入走选文件：截下导出的 Blob，选文件时递上它（不弹系统对话框，也不真的下载）。 */
+    const blobs = [], createUrl = URL.createObjectURL, anchorClick = HTMLAnchorElement.prototype.click, inputClick = HTMLInputElement.prototype.click;
+    let upload = '';
+    URL.createObjectURL = (blob) => { blobs.push(blob); return createUrl.call(URL, blob); };
+    HTMLAnchorElement.prototype.click = function () { if (!/\.skill\.json$/.test(this.download)) anchorClick.call(this); };
+    HTMLInputElement.prototype.click = function () {
+      if (this.type !== 'file') return inputClick.call(this);
+      const picked = new DataTransfer();
+      picked.items.add(new File([upload], name + '.skill.json', { type: 'application/json' }));
+      this.files = picked.files;
+      this.onchange();
+    };
+    try {
+      ui.open('skills', '@assistant');
+      await until(() => row('mvu') && row('skill-authoring') && row('director-planner'), '助手技能列表');
+      assert($('#rk-skill-select').value === '@assistant' && $('#rk-skill-select').options[0].value === 'volume-director' && $('#rk-director').hidden, '切换条停在助手技能，导演仍在首位');
+      assert(kind('mvu') === '内置' && row('mvu').querySelector('details[data-fold]')?.textContent.includes('kb:/mvu/stat_var.md'), '内置知识标明来源、列出参考文件');
+      act('new').click();
+      await until(() => $('#rk-kb-edit-card [data-k="kb-name"]'), '切换条上的「新建」在这一页新建助手技能');
+      edit($('[data-k="kb-name"]'), name); edit($('[data-k="kb-description"]'), '测试·冒烟知识'); edit($('[data-k="kb-body"]'), '测试·冒烟正文');
+      act('kb-save').click();
+      await until(() => kind(name) === '自定义' && !$('#rk-kb-edit-card'), '新建后出现在列表');
+      assert((await vfs.readText('ws:/skills/' + name + '/SKILL.md')).includes('description: 测试·冒烟知识'), '写进工作区');
+      await vfs.write('ws:/skills/smoke-kb-hot/SKILL.md', '---\nname: smoke-kb-hot\ndescription: 测试·热重载\n---\n测试·正文');
+      await until(() => row('smoke-kb-hot')?.textContent.includes('测试·热重载'), '助手写的知识当场出现');
+      row(name).querySelector('[data-k="kb-on:' + name + '"]').click();
+      await until(() => !kb.enabled(name), '停用');
+      assert(!ui.listSkills().some((item) => item.name === name) && await vfs.readText('kb:/' + name + '/SKILL.md') === null, '停用后【知识】目录与 kb:/ 都取不到');
+      row(name).querySelector('[data-k="kb-on:' + name + '"]').click();
+      await until(() => kb.enabled(name) && row(name).querySelector('[data-k="kb-on:' + name + '"]').checked, '重新启用');
+      act('kb-edit', 'debugging').click();
+      await until(() => ($('#rk-kb-edit-card [data-k="kb-body"]')?.value || '').trim() && /内置/.test($('#rk-kb-edit-card .ra-badge')?.textContent || ''), '内置原文载入编辑块');
+      edit($('[data-k="kb-body"]'), '测试·覆盖正文');
+      act('kb-save').click();
+      await until(() => kind('debugging') === '覆盖内置', '编辑内置即覆盖');
+      act('kb-delete', 'debugging').click();
+      assert(act('kb-delete', 'debugging').dataset.armed === '1', '恢复内置要点两次');
+      act('kb-delete', 'debugging').click();
+      await until(() => kind('debugging') === '内置', '恢复内置');
+      act('kb-export', name).click();
+      await until(() => blobs.length, '导出');
+      upload = await blobs.at(-1).text();
+      assert(JSON.parse(upload).format === 'reader-ii-skill-bundle/1' && JSON.parse(upload).files['SKILL.md'].includes('测试·冒烟正文'), '导出成 bundle/1');
+      act('kb-delete', name).click(); act('kb-delete', name).click();
+      await until(() => !row(name), '删除自定义');
+      act('kb-import').click();
+      await until(() => $('#rk-kb-edit-card [data-k="kb-name"]')?.value === name && $('#rk-kb-edit-card [data-k="kb-body"]').value === '测试·冒烟正文', '导入后预填待保存');
+      assert(!row(name), '保存之前不写入');
+      act('kb-save').click();
+      await until(() => kind(name) === '自定义', '导入后写入');
+      assert(await vfs.readText('kb:/' + name + '/SKILL.md') === '测试·冒烟正文', '导入的正文');
+      await runtime.install({ format: 'reader-ii-skill-bundle/1', files: { 'SKILL.md': '---\nname: ' + pack + '\ndescription: 测试\n---\n测试·行为包正文',
+        'skill.json': JSON.stringify({ schema: 'reader-ii-skill/1', name: pack, title: '测试包', description: '测试·行为包简介' }) } });
+      await until(() => kind(pack) === '行为包' && act('kb-open', pack), '行为包附带的 SKILL.md');
+      act('kb-open', pack).click();
+      await until(() => $('#rk-skill-select').value === pack && $('#rk-status-card'), '「打开」到行为包自己的页面');
+    } finally {
+      URL.createObjectURL = createUrl; HTMLAnchorElement.prototype.click = anchorClick; HTMLInputElement.prototype.click = inputClick;
+      for (const item of kb.list()) if ((item.name === name || item.name === 'smoke-kb-hot') && item.kind === 'user' || item.name === 'debugging' && item.kind === 'override') await kb.remove(item.name);
+      kb.setEnabled(name, true);
+      if (runtime.get(pack)) await runtime.remove(pack);
+      ui.open('director');
+    }
+  });
+
   await step('全程没有新的报错', async () => {
     const errors = (window.__readerIIProbe && window.__readerIIProbe.errors || []).map((item) => item.text);
     assert(errors.length === 0, errors.join(' | ').slice(0, 400));
@@ -817,3 +998,18 @@ async function main() {
 }
 
 if (params.get('auto') === '1') main();
+
+/* 从改造前真浏览器里的四张导演卡片逐字节录得。独立浏览器上下文固定空闲状态。 */
+if (params.has('director-golden')) (async () => {
+  await step('导演页 HTML 金样', async () => {
+    await until(() => window.ReaderII?.ready, '主包');
+    await window.ReaderII.director.ready();
+    await window.__smokeView('cafe', 'director');
+    await until(() => $('#rd-skill-planner')?.value && $('#rd-skill-patrol')?.value && $('#rd-pref-global'), '各编辑块');
+    const html = Array.from(document.querySelectorAll('[data-pane="director"] .ra-card[id^="rd-"]'), node => node.outerHTML).join('');
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(html));
+    const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+    assert(digest === 'c60e906f8f3ea201ff9f144d86d5b8153077890e8df9b70982c737cd4b3e9385', digest);
+  });
+  document.title = report().length ? 'SMOKE FAIL 1/1' : 'SMOKE PASS 1/1';
+})();

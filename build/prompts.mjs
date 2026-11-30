@@ -29,13 +29,15 @@ export function promptsModule(templates) {
   const themeOutfits = templates.core.match(/let _dream_theme_outfits = (\{[\s\S]*?\n\});/);
   if (appearanceEnd < 0 || !themeOutfits) throw new Error('读者核心里找不到主题装扮或外貌段落');
   const outfits = JSON.parse(themeOutfits[1]);
-  // 咖啡馆装扮在上游是 EJS 分支。构建时渲染每款，打包成与盛夏、水墨相同的查找表。
-  const renderOutfit = new Function('locals', ejsSource(templates.core.slice(end, appearanceEnd)));
-  outfits.cafe = Object.fromEntries(Object.keys(outfits.summer).map(id => {
-    const text = renderOutfit({ _persona_mode: 'reader', _dream_theme: 'cafe', _dream_extra_app_inline: '', getvar: () => id }).trim();
-    if (!text.startsWith('此刻形象: ')) throw new Error('无法读取咖啡馆装扮 ' + id);
-    return [id, text.slice('此刻形象: '.length)];
-  }));
+  // 上游三个主题（含咖啡馆）共用同一张装扮表，主形象与 IF 形象都从这里取：七套少女、五套十八岁左右的大姐姐。
+  // 每个主题都要有同样的 12 套，正文与夜梦助手（modules.readerOutfit）读的是同一份原文。
+  const outfitIds = Object.keys(outfits.cafe || {});
+  if (outfitIds.length !== 12) throw new Error('读者核心的装扮表应有咖啡馆 12 套');
+  for (const theme of ['cafe', 'summer', 'ink']) {
+    const table = outfits[theme];
+    if (!table || JSON.stringify(Object.keys(table)) !== JSON.stringify(outfitIds)) throw new Error('主题装扮表与咖啡馆的形象不一致：' + theme);
+    for (const id of outfitIds) if (typeof table[id] !== 'string' || !table[id].startsWith('根据观察方式的不同有不同的形象')) throw new Error(`装扮文案格式不对：${theme}/${id}`);
+  }
   const theme = templates.core.match(/let _dream_theme_value =[^\n]*\n[\s\S]*?let _dream_letter_limit_re =[^\n]+/);
   if (!theme) throw new Error('读者核心里找不到主题和来信设置');
   const personaExpr = [
@@ -77,7 +79,7 @@ export function promptsModule(templates) {
     '  function defaultPersonaPrompt(id, custom, getLocalVar) {',
     theme[0],
     '    function field(key, fallback) { var s = custom && custom[key]; return typeof s === "string" && s.trim() ? s.trim() : fallback; }',
-    '    var locals = { _persona_mode: id, _custom_system_name: field("systemName", field("name", "")), _custom_text: field, _dream_black_profile: null, _dream_black_cursed: false, _dream_black_ending: "", _dream_extra_pers_inline: "", _dream_profile_text: function () { return ""; }, _dream_inject_persona_extra: function (t) { return t; } };',
+    '    var locals = { _persona_mode: id, _custom_system_name: field("systemName", field("name", "")), _custom_text: field, _dream_black_profile: null, _dream_black_cursed: false, _dream_black_ending: "", _dream_extra_pers_inline: "", _dream_profile_text: function () { return ""; }, _dream_inject_persona_extra: function (t) { return t; }, _dream_open: function (n) { return "<dream=" + n + ">"; } };',
     ejsSource(profile),
     '  }',
     '  modules.defaultReaderPersonaPrompt = defaultPersonaPrompt;',

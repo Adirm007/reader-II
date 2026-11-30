@@ -37,14 +37,16 @@
     var signature = '';
     var structure = '';                     /* 上一次整块重画时、去掉「当前动作」文字的样子：只有那行字变了就就地改字，不重建按钮 */
 
-    function call(name, fallback) {
-      try { return typeof options[name] === 'function' ? options[name]() : fallback; } catch (error) { return fallback; }
+    function call(name, fallback, job) {
+      try { return typeof options[name] === 'function' ? options[name](job) : fallback; } catch (error) { return fallback; }
     }
     function icon(name) { return theme ? theme.icon(name) : ''; }
 
     function visibleJobs() {
-      var major = call('getMode', 'all') === 'major';
-      return jobs.list().filter(function (job) { return !major || job.level === 'major' || job.state === 'failed'; });
+      return jobs.list().filter(function (job) {
+        var major = call('getMode', 'all', job) === 'major';
+        return !call('isSuppressed', false, job) && (!major || job.level === 'major' || job.state === 'failed');
+      });
     }
 
     function ensureNode() {
@@ -88,6 +90,7 @@
         more = '<div class="rf-more">' + (lines.length ? '<div class="rf-lines">' + esc(lines.join('\n')) + '</div>' : '')
           + '<div class="rf-acts">'
           + (job.canOpen ? '<button type="button" class="rf-btn" data-rf="open">查看</button>' : '')
+          + (job.actions || []).map(function (action) { return '<button type="button" class="rf-btn" data-rf="act" data-action="' + esc(action.id) + '">' + esc(action.label) + '</button>'; }).join('')
           + (job.canCancel ? '<button type="button" class="rf-btn is-bad" data-rf="cancel">停止</button>' : '')
           + (running ? '' : '<button type="button" class="rf-btn" data-rf="dismiss">关闭</button>')
           + '</div></div>';
@@ -147,7 +150,7 @@
       queued = false;
       if (disposed || !usable) return;
       var list = visibleJobs();
-      if (!list.length || call('isSuppressed', false)) { detach(); return; }
+      if (!list.length) { detach(); return; }
       if (!ensureNode()) return;
       /* 失败的自动展开一次；之后用户收起来就不再弹开。 */
       list.forEach(function (job) {
@@ -186,6 +189,7 @@
       if (!id) return;
       if (action === 'toggle') { open[id] = open[id] !== true; touched[id] = true; signature = ''; render(); }
       else if (action === 'open') jobs.open(id);
+      else if (action === 'act') jobs.act(id, actor.getAttribute('data-action'));
       else if (action === 'cancel') jobs.cancel(id);
       else if (action === 'dismiss') { jobs.dismiss(id); delete open[id]; delete touched[id]; }
     }

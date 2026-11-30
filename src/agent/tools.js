@@ -55,9 +55,16 @@
       return def.name;
     }
 
-    async function loadSkill(name) {
+    /* 停用的知识（助手技能页的开关）：目录里不列、skill 与 kb:/ 都取不到。{ all: true } 是管理页自己看全量用的。 */
+    var skillGate = null;
+    function shown(skill, options) {
+      if (!skillGate || options && options.all) return true;
+      try { return skillGate(skill.name) !== false; } catch (error) { return true; }
+    }
+
+    async function loadSkill(name, options) {
       var skill = skills.get(String(name || '').trim());
-      if (!skill) return null;
+      if (!skill || !shown(skill, options)) return null;
       if (typeof skill.body !== 'string' && typeof skill.load === 'function') skill.body = String(await skill.load());
       return skill;
     }
@@ -89,7 +96,8 @@
       checkToolset: checkToolset, checkTool: checkTool,
       tools: function (toolset) { return Array.from(tools.values()).filter(function (item) { return !toolset || item.toolset === toolset; }); },
       toolsets: function () { return Array.from(toolsets.values()).filter(function (set) { return Array.from(tools.values()).some(function (item) { return item.toolset === set.name; }); }); },
-      skills: function () { return Array.from(skills.values()); },
+      skills: function (options) { return Array.from(skills.values()).filter(function (skill) { return shown(skill, options); }); },
+      setSkillGate: function (gate) { skillGate = typeof gate === 'function' ? gate : null; },
       loadSkill: loadSkill, on: on, emit: emit
     };
   }

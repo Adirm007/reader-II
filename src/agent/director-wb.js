@@ -190,12 +190,19 @@
 
   /* 模板的输出设置 + 模型写出的正文 → 酒馆助手形状的世界书条目。marker 是 extra.reader_ii_director 里的记号。 */
   function buildEntry(template, parsed, marker, hints) {
+    return fromTemplate(template, parsed, [marker.name].concat(hints || []), EXTRA_KEY, {
+      v: 1, chatKey: str(marker.chatKey), volumeId: str(marker.volumeId), floorAnchor: Number(marker.floorAnchor) || 0,
+      roleKind: marker.roleKind === 'temp_event' ? 'temp_event' : 'npc', name: str(marker.name)
+    });
+  }
+
+  function fromTemplate(template, parsed, hints, markerKey, marker) {
     var o = template.output, selective = o.strategyType === 'selective';
     var primary = [], secondary = [];
     if (selective) {
       if (o.keywordMode === 'manual') { primary = lines(o.manualPrimary); secondary = lines(o.manualSecondary); }
       else { primary = parsed.primary; secondary = parsed.secondary; }
-      if (!primary.length) primary = uniq([parsed.entryName, marker.name].concat(Array.isArray(hints) ? hints : []));
+      if (!primary.length) primary = uniq([parsed.entryName].concat(Array.isArray(hints) ? hints : []));
     }
     var entry = rec(sanitizeSettings(o.passthroughSettings, true));
     var position = rec(entry.position);
@@ -211,10 +218,16 @@
     entry.recursion = Object.assign({ delay_until: null }, rec(entry.recursion), { prevent_incoming: o.preventIncoming, prevent_outgoing: o.preventOutgoing });
     entry.effect = Object.assign({ sticky: null, cooldown: null, delay: null }, rec(entry.effect));
     var extra = Object.assign({}, rec(entry.extra));
-    extra[EXTRA_KEY] = { v: 1, chatKey: str(marker.chatKey), volumeId: str(marker.volumeId), floorAnchor: Number(marker.floorAnchor) || 0,
-      roleKind: marker.roleKind === 'temp_event' ? 'temp_event' : 'npc', name: str(marker.name) };
+    extra[markerKey] = Object.assign({}, marker);
     entry.extra = extra;
     return entry;
+  }
+
+  function findMarked(entries, markerKey, fields) {
+    return (entries || []).find(function (item) {
+      var mark = rec(item && item.extra)[markerKey];
+      return mark && mark.v && Object.keys(fields).every(function (key) { return mark[key] === fields[key]; });
+    });
   }
 
   function markerOf(entry) {
@@ -222,15 +235,21 @@
     return mark.v ? mark : null;
   }
 
-  /* ---------- 运行时 ---------- */
+  /* ---------- 世界书治理（导演建档与 Skill 的 worldbook 去向共用） ---------- */
 
-  /* deps: { vfs, permissions, journal } */
-  function createDirectorWorldbook(env, kit, llm, deps) {
-    var vfs = deps.vfs, journal = deps.journal || null;
-    var kernel = modules.agentKernel;
-    var core = modules.directorCore;
-
-    function permissions() { return typeof deps.permissions === 'function' ? deps.permissions() : deps.permissions; }
+  /*
+   * 两边共用的是这几样：
+   *   · 模板库（读者的条目模仿、抽卡、导演用的同一个库）与四个 <reader_*> 标签的输出协议（fromTemplate、parseEntryReply）；
+   *   · 去重记号 extra[markerKey]：导演是 reader_ii_director，Skill 是 reader_ii_skill；比对哪几个字段由调用方给（match）；
+   *   · 写入前过权限：permit(book, name) 给出 allow / ask / deny；ask 时只有 confirmed（用户亲手点的、或批准过的）才写；
+   *   · 改动记录：调用方给 run 就记在那一笔里（Skill 的这次运行），不给就自己开一笔（导演，标题由 titles 给）；
+   *   · 批量停用（分流）与恢复：只认带着自己记号的条目。
+   * deps: { vfs, journal, markerKey, permit(book, name), canRead(book), rename(name, taken), titles: { write(name), triage, restore },
+   *         put(path, content, meta, run) 写条目（默认直接经 wb:/ 写正文与元信息）, toggle(item, enabled, run) 启停（默认写 name#uid 的元信息） }
+   */
+  function createWorldbookGovernance(kit, deps) {
+    var vfs = deps.vfs, journal = deps.journal || null, kernel = modules.agentKernel;
+    var markerKey = deps.markerKey || EXTRA_KEY, titles = deps.titles || {};
 
     function library() {
       var saved = null;
@@ -252,6 +271,158 @@
         || lib.templates.filter(function (template) { return template.id === lib.defaultId; })[0] || lib.templates[0] || null;
     }
 
+    function marked(entry) {
+      var mark = rec(rec(entry && entry.extra)[markerKey]);
+      return mark.v ? mark : null;
+    }
+
+    async function readBook(book) {
+      if (deps.canRead) await deps.canRead(book);
+      await kit.prepareWorldbooks();
+      if (kit.worldbookNames().indexOf(book) < 0) return null;
+      var entries = await kit.readWorldbook(book, { optional: true });
+      return Array.isArray(entries) ? entries : [];
+    }
+
+    function entryPath(book, name) { return 'wb:/' + enc(book) + '/' + enc(name); }
+
+    function put(path, content, meta, run) {
+      return vfs.write(path, content, run).then(function () { return vfs.write(path + '.meta.json', JSON.stringify(meta), run); });
+    }
+
+    function toggle(item, enabled, run) {
+      if (deps.toggle) return deps.toggle(item, enabled, run);
+      return vfs.write('wb:/' + enc(item.book) + '/' + enc(item.name + '#' + item.uid) + '.meta.json', JSON.stringify({ enabled: enabled }), run);
+    }
+
+    /*
+     * 把一个条目写进世界书。spec: { book, entry, match（去重比对的记号字段）, confirmed, mount（默认挂到当前卡）, run, skippedNote,
+     * preview(path) 落笔前的最后确认（Skill 的 preview 策略；返回 false 就不写） }
+     * 返回 { ok, skipped, book, name, uid, runId, mounted, notes, path, preview }；权限不允许时抛错（error.code: permission_denied / needs_confirm）。
+     */
+    async function writeEntry(spec) {
+      var book = str(spec.book);
+      var entry = Object.assign({}, spec.entry);
+      var name = sanitizeName(entry.name) || '未命名条目';
+      var permission = await deps.permit(book, name);
+      if (permission.decision === 'deny') throw Object.assign(new Error(permission.reason || '权限不允许写入世界书'), { code: 'permission_denied' });
+      if (permission.decision === 'ask' && spec.confirmed !== true) throw Object.assign(new Error(permission.reason), { code: 'needs_confirm' });
+
+      var before = await readBook(book);
+      var duplicate = findMarked(before, markerKey, rec(spec.match));
+      if (duplicate) return { ok: true, skipped: true, book: book, name: str(duplicate.name), uid: duplicate.uid, runId: '', mounted: false, notes: spec.skippedNote ? [spec.skippedNote] : [], path: entryPath(book, str(duplicate.name)) };
+
+      /* 书里已有同名的别的条目：换个名字，不去覆盖别人的。 */
+      var taken = {};
+      (before || []).forEach(function (item) { taken[str(item.name)] = true; });
+      if (taken[name]) name = deps.rename(name, taken);
+      var meta = Object.assign({}, entry);
+      delete meta.name; delete meta.content; delete meta.uid;
+      var notes = [], mounted = false;
+      var path = entryPath(book, name);
+      if (spec.preview && !await spec.preview(path)) throw Object.assign(new Error('世界书操作被拒绝'), { code: 'rejected' });
+      var own = !spec.run && journal ? journal.begin({ chat: kit.chatKey(), title: titles.write ? titles.write(name) : name }) : null;
+      var run = spec.run || own, written = null;
+      try {
+        written = await (deps.put || put)(path, str(entry.content), meta, run);
+        if (spec.mount !== false && !kit.isWorldbookActive(book)) {
+          var group = kernel && kernel.chatOwner(kit.context()).group;
+          if (group) notes.push('群聊没有单独的角色卡可挂：请在世界书面板里把「' + book + '」设为全局启用，或绑定到这个聊天');
+          else {
+            try { await kit.mountWorldbook(book, 'character'); mounted = true; }
+            catch (error) { notes.push('没能自动把「' + book + '」挂到这张卡上（' + str(error && error.message || error) + '）：请在世界书面板里手动启用'); }
+          }
+          if (mounted && journal && run) journal.note(run, '已把世界书「' + book + '」挂到当前角色卡');
+        }
+        if (journal && own) await journal.end(own, 'done');
+      } catch (error) {
+        if (journal && own) { try { await journal.end(own, 'error'); } catch (ignored) { /* 日志写不进去不盖过原来的错 */ } }
+        throw error;
+      }
+      var after = await readBook(book) || [];
+      var live = after.filter(function (item) { return str(item.name) === name; }).pop();
+      return { ok: true, skipped: false, book: book, name: name, uid: live ? live.uid : undefined, runId: run ? run.id : '', mounted: mounted, notes: notes,
+        path: path, preview: !!(written && written.preview) };
+    }
+
+    /* 这几本书里带着自己记号、test(mark, entry) 认的条目：[{ id, book, uid, name, mark, enabled }]。读不出来的书跳过。 */
+    async function listMarked(books, test) {
+      var names = uniq(Array.isArray(books) ? books : []);
+      var found = [];
+      for (var index = 0; index < names.length; index += 1) {
+        var entries = null;
+        try { entries = await readBook(names[index]); } catch (error) { entries = null; }
+        (entries || []).forEach(function (entry) {
+          var mark = marked(entry);
+          if (!mark || !test(mark, entry)) return;
+          found.push({ id: names[index] + '::' + entry.uid, book: names[index], uid: entry.uid, name: str(entry.name), mark: mark, enabled: entry.enabled !== false });
+        });
+      }
+      return found;
+    }
+
+    /*
+     * 批量停用（分流）：只关不删。items 是 listMarked 给出的那种行。options: { confirmed, run, strict（出错就抛，不记成说明） }。
+     * 返回 { changed: [{ id, book, uid, name, roleKind }], notes }；changed 可以交给 restore 恢复。
+     */
+    async function triage(items, options) {
+      var opts = options || {};
+      var changed = [], notes = [];
+      if (!items.length) return { changed: changed, notes: notes };
+      var own = !opts.run && journal ? journal.begin({ chat: kit.chatKey(), title: titles.triage || '' }) : null, run = opts.run || own;
+      try {
+        for (var index = 0; index < items.length; index += 1) {
+          var item = items[index];
+          var permission = await deps.permit(item.book, item.name);
+          if (permission.decision === 'deny' || (permission.decision === 'ask' && opts.confirmed !== true)) {
+            if (opts.strict) throw Object.assign(new Error(permission.reason || '权限不允许'), { code: 'permission_denied' });
+            notes.push('「' + item.name + '」没有停用：' + (permission.reason || '权限不允许'));
+            continue;
+          }
+          try { await toggle(item, false, run); changed.push({ id: item.id, book: item.book, uid: item.uid, name: item.name, roleKind: item.roleKind }); }
+          catch (error) { if (opts.strict) throw error; notes.push('「' + item.name + '」没有停用：' + str(error && error.message || error)); }
+        }
+      } finally {
+        if (journal && own) { try { await journal.end(own, 'done'); } catch (error) { /* ignore */ } }
+      }
+      return { changed: changed, notes: notes };
+    }
+
+    /* 把分流时停用的条目重新启用。条目被用户删了、改了名、已经开着的跳过。options: { run, strict }。返回恢复了几条。 */
+    async function restore(list, options) {
+      var opts = options || {};
+      var items = (Array.isArray(list) ? list : []).filter(function (item) { return item && item.book && item.uid !== undefined; });
+      if (!items.length) return 0;
+      var own = !opts.run && journal ? journal.begin({ chat: kit.chatKey(), title: titles.restore || '' }) : null, run = opts.run || own;
+      var restored = 0;
+      try {
+        for (var index = 0; index < items.length; index += 1) {
+          var item = items[index];
+          if ((await deps.permit(item.book, item.name)).decision === 'deny') { if (opts.strict) throw Object.assign(new Error('权限不允许'), { code: 'permission_denied' }); continue; }
+          var entries = null;
+          try { entries = await readBook(item.book); } catch (error) { if (opts.strict) throw error; entries = null; }
+          var live = (entries || []).filter(function (entry) { return entry.uid === item.uid && marked(entry); })[0];
+          if (!live || live.enabled !== false) continue;
+          try { await toggle({ book: item.book, uid: live.uid, name: str(live.name) }, true, run); restored += 1; } catch (error) { if (opts.strict) throw error; /* 这一条恢复不了，继续下一条 */ }
+        }
+      } finally {
+        if (journal && own) { try { await journal.end(own, 'done'); } catch (error) { /* ignore */ } }
+      }
+      return restored;
+    }
+
+    return { markerKey: markerKey, library: library, listTemplates: listTemplates, pickTemplate: pickTemplate, marked: marked, readBook: readBook,
+      writeEntry: writeEntry, listMarked: listMarked, triage: triage, restore: restore };
+  }
+
+  /* ---------- 导演那一份 ---------- */
+
+  /* deps: { vfs, permissions, journal } */
+  function createDirectorWorldbook(env, kit, llm, deps) {
+    var core = modules.directorCore;
+
+    function permissions() { return typeof deps.permissions === 'function' ? deps.permissions() : deps.permissions; }
+
     /*
      * 这次写入让不让做。返回 { decision: allow | ask | deny, reason }。
      * 作用域按「当前卡」算：导演只往挂在当前卡（或当前聊天）上的那本书里写。
@@ -263,16 +434,19 @@
       return { decision: verdict.decision, reason: verdict.reason || (verdict.decision === 'ask' ? '当前确认方式是「每次写入前询问」：需要你亲手点一次写入。' : '') };
     }
 
-    async function readBook(book) {
-      await kit.prepareWorldbooks();
-      if (kit.worldbookNames().indexOf(book) < 0) return null;
-      var entries = await kit.readWorldbook(book, { optional: true });
-      return Array.isArray(entries) ? entries : [];
-    }
+    var gov = createWorldbookGovernance(kit, {
+      vfs: deps.vfs, journal: deps.journal || null, markerKey: EXTRA_KEY, permit: checkPermission,
+      rename: function (name, taken) {
+        var alternative = name + '（导演建档）', final = alternative;
+        for (var n = 2; taken[final]; n += 1) final = alternative + n;
+        return final;
+      },
+      titles: { write: function (name) { return '导演 · 新角色建档：' + name; }, triage: '导演 · 完结分流：停用本卷的一次性条目', restore: '导演 · 恢复上次归档：重新启用条目' }
+    });
 
     /* 这个聊天是不是已经给这位角色建过档。 */
     async function findExisting(book, chatKey, name) {
-      var entries = await readBook(book);
+      var entries = await gov.readBook(book);
       if (!entries) return null;
       return entries.filter(function (entry) {
         var mark = markerOf(entry);
@@ -285,7 +459,7 @@
      * 返回 { entry, book, template, leaks }。
      */
     async function draftEntry(spec) {
-      var template = spec.template || pickTemplate(spec.templateId);
+      var template = spec.template || gov.pickTemplate(spec.templateId);
       if (!template) throw new Error('没有可用的条目模板：请先在读者大厅的「条目模仿」里建一份模板');
       var character = rec(spec.character);
       var roleKind = character.kind === 'temp_event' ? 'temp_event' : 'npc';
@@ -309,74 +483,19 @@
      * 返回 { ok, skipped, book, name, uid, runId, mounted, notes }；权限不允许时抛错（error.code: permission_denied / needs_confirm）。
      */
     async function writeEntry(spec) {
-      var book = text(spec.book, 120) || DEFAULT_BOOK;
-      var entry = Object.assign({}, spec.entry);
-      var mark = markerOf(entry) || {};
-      var name = sanitizeName(entry.name) || '未命名条目';
-      var permission = checkPermission(book, name);
-      if (permission.decision === 'deny') throw Object.assign(new Error(permission.reason || '权限不允许写入世界书'), { code: 'permission_denied' });
-      if (permission.decision === 'ask' && spec.confirmed !== true) throw Object.assign(new Error(permission.reason), { code: 'needs_confirm' });
-
-      var before = await readBook(book);
-      var duplicate = (before || []).filter(function (item) {
-        var other = markerOf(item);
-        return other && other.chatKey === mark.chatKey && other.name === mark.name;
-      })[0];
-      if (duplicate) return { ok: true, skipped: true, book: book, name: str(duplicate.name), uid: duplicate.uid, runId: '', mounted: false, notes: ['这位角色在这个聊天里已经建过档，没有重复写入'] };
-
-      /* 书里已有同名的别的条目：换个名字，不去覆盖别人的。 */
-      var taken = {};
-      (before || []).forEach(function (item) { taken[str(item.name)] = true; });
-      if (taken[name]) {
-        var alternative = name + '（导演建档）', final = alternative;
-        for (var n = 2; taken[final]; n += 1) final = alternative + n;
-        name = final;
-      }
-      var meta = Object.assign({}, entry);
-      delete meta.name; delete meta.content; delete meta.uid;
-      var notes = [], mounted = false;
-      var path = 'wb:/' + enc(book) + '/' + enc(name);
-      var run = journal ? journal.begin({ chat: kit.chatKey(), title: '导演 · 新角色建档：' + name }) : null;
-      try {
-        await vfs.write(path, str(entry.content), run);
-        await vfs.write(path + '.meta.json', JSON.stringify(meta), run);
-        if (spec.mount !== false && !kit.isWorldbookActive(book)) {
-          var group = kernel && kernel.chatOwner(kit.context()).group;
-          if (group) notes.push('群聊没有单独的角色卡可挂：请在世界书面板里把「' + book + '」设为全局启用，或绑定到这个聊天');
-          else {
-            try { await kit.mountWorldbook(book, 'character'); mounted = true; }
-            catch (error) { notes.push('没能自动把「' + book + '」挂到这张卡上（' + str(error && error.message || error) + '）：请在世界书面板里手动启用'); }
-          }
-          if (mounted && journal && run) journal.note(run, '已把世界书「' + book + '」挂到当前角色卡');
-        }
-        if (journal && run) await journal.end(run, 'done');
-      } catch (error) {
-        if (journal && run) { try { await journal.end(run, 'error'); } catch (ignored) { /* 日志写不进去不盖过原来的错 */ } }
-        throw error;
-      }
-      var after = await readBook(book) || [];
-      var written = after.filter(function (item) { return str(item.name) === name; }).pop();
-      return { ok: true, skipped: false, book: book, name: name, uid: written ? written.uid : undefined, runId: run ? run.id : '', mounted: mounted, notes: notes };
+      var mark = markerOf(spec.entry) || {};
+      var result = await gov.writeEntry({ book: text(spec.book, 120) || DEFAULT_BOOK, entry: spec.entry, confirmed: spec.confirmed, mount: spec.mount,
+        match: { chatKey: mark.chatKey, name: mark.name }, skippedNote: '这位角色在这个聊天里已经建过档，没有重复写入' });
+      return { ok: result.ok, skipped: result.skipped, book: result.book, name: result.name, uid: result.uid, runId: result.runId, mounted: result.mounted, notes: result.notes };
     }
 
     /* 本卷建过档、现在还在书里的条目：[{ id, book, uid, name, roleKind, enabled }]。books 不给时只看默认目标书与各模板的目标书。 */
     async function listVolumeEntries(volumeId, books) {
-      var names = uniq((Array.isArray(books) ? books : []).concat(library().templates.map(function (template) { return template.output.targetWorldbook; }), [DEFAULT_BOOK]));
-      var found = [];
-      for (var index = 0; index < names.length; index += 1) {
-        var entries = null;
-        try { entries = await readBook(names[index]); } catch (error) { entries = null; }
-        (entries || []).forEach(function (entry) {
-          var mark = markerOf(entry);
-          if (!mark || mark.volumeId !== volumeId) return;
-          found.push({ id: names[index] + '::' + entry.uid, book: names[index], uid: entry.uid, name: str(entry.name), roleKind: mark.roleKind === 'temp_event' ? 'temp_event' : 'npc', enabled: entry.enabled !== false });
-        });
-      }
-      return found;
-    }
-
-    async function toggle(item, enabled, run) {
-      await vfs.write('wb:/' + enc(item.book) + '/' + enc(item.name + '#' + item.uid) + '.meta.json', JSON.stringify({ enabled: enabled }), run);
+      var names = (Array.isArray(books) ? books : []).concat(gov.library().templates.map(function (template) { return template.output.targetWorldbook; }), [DEFAULT_BOOK]);
+      var found = await gov.listMarked(names, function (mark) { return mark.volumeId === volumeId; });
+      return found.map(function (item) {
+        return { id: item.id, book: item.book, uid: item.uid, name: item.name, roleKind: item.mark.roleKind === 'temp_event' ? 'temp_event' : 'npc', enabled: item.enabled };
+      });
     }
 
     /*
@@ -391,50 +510,14 @@
         if (!item.enabled) return false;
         return item.roleKind === 'temp_event' || (keep !== null && keep.indexOf(item.id) < 0);
       });
-      var changed = [], notes = [];
-      if (!targets.length) return { changed: changed, notes: notes };
-      var run = journal ? journal.begin({ chat: kit.chatKey(), title: '导演 · 完结分流：停用本卷的一次性条目' }) : null;
-      try {
-        for (var index = 0; index < targets.length; index += 1) {
-          var item = targets[index];
-          var permission = checkPermission(item.book, item.name);
-          if (permission.decision === 'deny' || (permission.decision === 'ask' && opts.confirmed !== true)) {
-            notes.push('「' + item.name + '」没有停用：' + (permission.reason || '权限不允许'));
-            continue;
-          }
-          try { await toggle(item, false, run); changed.push({ id: item.id, book: item.book, uid: item.uid, name: item.name, roleKind: item.roleKind }); }
-          catch (error) { notes.push('「' + item.name + '」没有停用：' + str(error && error.message || error)); }
-        }
-      } finally {
-        if (journal && run) { try { await journal.end(run, 'done'); } catch (error) { /* ignore */ } }
-      }
-      return { changed: changed, notes: notes };
+      return gov.triage(targets, { confirmed: opts.confirmed });
     }
 
     /* 把分流时停用的条目重新启用（恢复上次归档用）。条目被用户删了、改了名的跳过。返回恢复了几条。 */
-    async function restoreTriagedEntries(list) {
-      var items = (Array.isArray(list) ? list : []).filter(function (item) { return item && item.book && item.uid !== undefined; });
-      if (!items.length) return 0;
-      var run = journal ? journal.begin({ chat: kit.chatKey(), title: '导演 · 恢复上次归档：重新启用条目' }) : null;
-      var restored = 0;
-      try {
-        for (var index = 0; index < items.length; index += 1) {
-          var item = items[index];
-          if (checkPermission(item.book, item.name).decision === 'deny') continue;
-          var entries = null;
-          try { entries = await readBook(item.book); } catch (error) { entries = null; }
-          var live = (entries || []).filter(function (entry) { return entry.uid === item.uid && markerOf(entry); })[0];
-          if (!live || live.enabled !== false) continue;
-          try { await toggle({ book: item.book, uid: live.uid, name: str(live.name) }, true, run); restored += 1; } catch (error) { /* 这一条恢复不了，继续下一条 */ }
-        }
-      } finally {
-        if (journal && run) { try { await journal.end(run, 'done'); } catch (error) { /* ignore */ } }
-      }
-      return restored;
-    }
+    function restoreTriagedEntries(list) { return gov.restore(list); }
 
     return {
-      listTemplates: listTemplates, pickTemplate: pickTemplate, checkPermission: checkPermission, findExisting: findExisting,
+      listTemplates: gov.listTemplates, pickTemplate: gov.pickTemplate, checkPermission: checkPermission, findExisting: findExisting,
       draftEntry: draftEntry, writeEntry: writeEntry, listVolumeEntries: listVolumeEntries,
       triageVolumeEntries: triageVolumeEntries, restoreTriagedEntries: restoreTriagedEntries
     };
@@ -442,8 +525,9 @@
 
   modules.directorWorldbook = {
     LIBRARY_KEY: LIBRARY_KEY, DEFAULT_TEMPLATE_ID: DEFAULT_TEMPLATE_ID, DEFAULT_BOOK: DEFAULT_BOOK, EXTRA_KEY: EXTRA_KEY, COMPACT_TEMPLATE: COMPACT_TEMPLATE,
-    normalizeTemplate: normalizeTemplate, readLibrary: readLibrary, publicOutline: publicOutline,
+    fromTemplate: fromTemplate, findMarked: findMarked, normalizeTemplate: normalizeTemplate, readLibrary: readLibrary, publicOutline: publicOutline,
     buildEntryMessages: buildEntryMessages, parseEntryReply: parseEntryReply, buildEntry: buildEntry, markerOf: markerOf, sanitizeName: sanitizeName
   };
+  modules.createWorldbookGovernance = createWorldbookGovernance;
   modules.createDirectorWorldbook = createDirectorWorldbook;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

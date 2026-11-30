@@ -23,6 +23,20 @@ async function getReader() {
   throw new Error('主包缺少启动模块，请重新安装 Reader-II。');
 }
 
+window.readerIISkillInterceptor = async function (chat, contextSize, abort, type) {
+  const prompt = () => (window.__ReaderIICore || window.ReaderCore)?.prompt;
+  let enabled = false;
+  try { enabled = window.localStorage.getItem('reader_ii_skill_before_prompt_v1') === '1'; } catch { /* 当前环境不提供 localStorage */ }
+  if (enabled) {
+    let timer;
+    try {
+      await Promise.race([getReader().then(reader => reader.skills?.ready()), new Promise(resolve => { timer = setTimeout(resolve, 15000); })]);
+    } catch (error) { console.warn('[ReaderII] before_prompt', error); }
+    finally { clearTimeout(timer); }
+  }
+  await prompt()?.intercept?.(chat, contextSize, abort, type);
+};
+
 async function openReader() {
   try {
     const reader = await getReader();

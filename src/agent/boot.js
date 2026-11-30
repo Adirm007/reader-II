@@ -99,7 +99,7 @@
       openUi: function (tab) { return ui ? ui.open(tab) : null; }
     });
     modules.adoptLegacyTools(registry, legacy);
-    var skills = modules.installSkills(registry, vfs, env, store);
+    var skills = modules.installSkills(registry, vfs, env, store, kit);
     var connectors = modules.installConnectors(registry, env, kit, agentSettings, vfs);
 
     agent = modules.createAgent(env, llm, kit, memory, {
@@ -148,13 +148,18 @@
     var jobs = modules.createJobBoard();
     var jobFloat = null;
     var director = null;
+    function promptRuntime() { var core = resolveCore(); return core && core.prompt || null; }
+    var runtime = modules.createSkillRuntime({ env: env, kit: kit, llm: llm, vfs: vfs, agent: agent, registry: registry, journal: journal,
+      jobs: jobs, prompt: promptRuntime, open: function (name) { if (ui) ui.open('skills', name); } });
     try {
       director = modules.createDirector(env, kit, llm, {
         vfs: vfs, registry: registry, skills: skills, connectors: connectors, permissions: agent.permissions, journal: journal, jobs: jobs, agent: agent,
-        prompt: function () { var core = resolveCore(); return core && core.prompt || null; },
+        prompt: promptRuntime, onHost: runtime.onHost, hooks: runtime.control('volume-director'), paused: function () { return runtime.getSettings().paused; },
         openTab: function (tab) { return ui ? ui.open(tab) : null; }
       });
     } catch (error) { env.console.warn('[ReaderII] 分卷导演启动失败', error); }
+    if (director) runtime.register(modules.directorSkillPackage(director, jobs));
+    var removeSkillEntries = modules.installSkillEntries(runtime, registry, env, kit);
     ui = modules.createAgentUi(env, kit, agent, memory, llm, {
       updates: updates,
       netUi: function (panel) { return modules.createNetUi(env, kit, agent, { net: net, secrets: secrets, mcp: mcp, companion: companion, web: web }, panel); },
@@ -162,7 +167,7 @@
       core: resolveCore,
       /* 下面才定义的 lobby：助手窗口的「服务台」返回按钮与设置页「这张卡」的开关要用。 */
       lobby: function () { return lobby; },
-      director: director, jobs: jobs,
+      director: director, jobs: jobs, skills: runtime, knowledge: skills,
       float: function () { return jobFloat; }
     });
     try {
@@ -170,9 +175,9 @@
         isDialogOpen: function () { return ui.isOpen(); },
         dialogShell: function () { return ui.shell(); },
         /* 助手窗口正停在导演页时不重复显示：那一页自己就有完整的进度与日志。 */
-        isSuppressed: function () { return ui.isOpen() && ui.currentTab() === 'director'; },
+        isSuppressed: function (job) { return ui.isOpen() && ui.currentTab() === 'director' && ui.skillOwner() === job.owner; },
         getTheme: function () { return ui.theme(); },
-        getMode: function () { return director ? director.getSettings().floatMode : 'all'; }
+        getMode: function (job) { return director && job.owner === 'director' ? director.getSettings().floatMode : runtime.getSettings().floatMode; }
       });
       if (director) director.onChange(function (reason) { if (reason === 'settings') jobFloat.sync(); });
     } catch (error) { env.console.warn('[ReaderII] 状态浮窗启动失败', error); }
@@ -227,17 +232,19 @@
     var api = {
       version: modules.READER_AGENT_VERSION, ready: true, carrier: env.carrier,
       agent: Object.assign(agent, { open: ui.open, close: ui.close }),
-      lobby: lobby, director: director, jobs: jobs,
+      lobby: lobby, director: director, jobs: jobs, skills: runtime, knowledge: skills,
       memory: memory, kit: kit, llm: llm, vfs: vfs, updates: updates, mcp: mcp, companion: companion, net: net,
       dispose: function () {
         try { if (jobFloat) jobFloat.dispose(); } catch (error) { /* ignore */ }
         try { if (director) director.dispose(); } catch (error) { /* ignore */ }
+        removeSkillEntries(); runtime.dispose();
         try { ui.dispose(); } catch (error) { /* ignore */ }
         try { memory.dispose(); } catch (error) { /* ignore */ }
       }
     };
     instance = api;
     publish(host, api);
+    runtime.start().catch(function (error) { env.console.warn('[ReaderII] Skill 初始化', error); });
 
     /* 比我们早加载的插件可以把登记动作排进 __ReaderIIQueue，这里统一执行。 */
     var queue = Array.isArray(host.__ReaderIIQueue) ? host.__ReaderIIQueue.splice(0) : [];

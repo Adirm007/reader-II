@@ -17,6 +17,52 @@
     { key: 'director', label: '导演简报（分卷导演）', uid: 4, position: 4, depth: 1, order: 300, optional: true }
   ];
   var slots = sections.concat(optional);
+  var uidKey = 'reader_ii_skill_slot_uids_v1';
+  var identities;
+  function uidFor(key) {
+    if (!identities) {
+      identities = Object.create(null);
+      try {
+        var saved = JSON.parse(root.localStorage.getItem(uidKey));
+        Object.keys(saved || {}).forEach(function (id) {
+          if (Number.isSafeInteger(saved[id]) && saved[id] >= 5) identities[id] = saved[id];
+        });
+      } catch (error) { /* 存储不可用时在本次会话里保留编号 */ }
+    }
+    if (identities[key]) return identities[key];
+    var hash = 2166136261;
+    for (var i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
+    var uid = 5 + (hash >>> 0) % 0x3ffffff0;
+    var occupied = new Set(Object.values(identities));
+    while (occupied.has(uid)) uid++;
+    identities[key] = uid;
+    try { root.localStorage.setItem(uidKey, JSON.stringify(identities)); } catch (error) { /* 仍可在本次会话使用 */ }
+    return uid;
+  }
+
+  function register(key, defaults) {
+    if (!validKey(key) || sections.some(function (s) { return s.key === key; })) return null;
+    if (key === 'director') return optional[0];
+    var index = slots.findIndex(function (s) { return s.key === key; });
+    var d = defaults || {};
+    var section = { key: key, uid: uidFor(key), optional: true, label: String(d.label || key),
+      position: integer(d.position, 4, 7), depth: integer(d.depth, 1, 9999),
+      order: integer(d.order, 100, 9999), role: integer(d.role, 0, 2) };
+    if (index < 0) slots.push(section);
+    else slots[index] = section;
+    return section;
+  }
+
+  function unregister(key) {
+    if (key === 'director') return;
+    var index = slots.findIndex(function (s) { return s.optional && s.key === key; });
+    if (index >= 0) slots.splice(index, 1);
+  }
+
+  function validKey(key) {
+    return typeof key === 'string' && !!key.trim() && !Object.prototype.hasOwnProperty.call(Object.prototype, key);
+  }
+
   var positions = [
     [0, '角色定义之前'], [1, '角色定义之后'], [5, '示例消息之前'], [6, '示例消息之后'],
     [2, '作者注释之前'], [3, '作者注释之后'], [4, '聊天内指定深度'], [7, '宏出口（Outlet）']
@@ -30,6 +76,9 @@
 
   function normalize(values) {
     var result = {};
+    Object.keys(values || {}).forEach(function (key) {
+      if (validKey(key) && values[key] && typeof values[key] === 'object') result[key] = Object.assign({}, values[key]);
+    });
     slots.forEach(function (section) {
       var v = values && values[section.key] || {};
       result[section.key] = {
@@ -37,7 +86,7 @@
         position: integer(v.position, section.position, 7),
         order: integer(v.order, section.order, 9999),
         depth: integer(v.depth, section.depth, 9999),
-        role: integer(v.role, 0, 2),
+        role: integer(v.role, section.role || 0, 2),
         outletName: typeof v.outletName === 'string' ? v.outletName.trim() : ''
       };
     });
@@ -54,7 +103,7 @@
   }
 
   function save(ctx, value) {
-    var next = normalize(value);
+    var next = normalize(Object.assign(placements(ctx), value));
     if (ctx && ctx.extensionSettings) {
       ctx.extensionSettings.reader_ii = Object.assign({}, ctx.extensionSettings.reader_ii, { storyPromptPlacement: next });
       if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
@@ -83,6 +132,6 @@
   }
 
   modules.readerPromptPlacement = {
-    world: world, sections: sections, slots: slots, positions: positions, placements: placements, save: save, entries: entries, validOutlet: validOutlet
+    world: world, register: register, unregister: unregister, sections: sections, slots: slots, positions: positions, placements: placements, save: save, entries: entries, validOutlet: validOutlet
   };
 })(globalThis);

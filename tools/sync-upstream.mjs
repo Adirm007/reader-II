@@ -19,6 +19,8 @@ const FILES = [
   'source/reader-transactions.js', 'source/booksea-album.js', 'source/template-system.js',
   'source/extra-settings.js', 'source/black-author.prompt.json',
   'source/reader-ui.js', 'source/reader-ui-switch.js',
+  // 表情差分目录（ReaderExprCatalog）：轻信、控制器与常驻壳共用的序号表、正则与解析。
+  'source/expr-catalog.js',
   'worldbook/读者核心本体.txt', 'worldbook/notes.txt',
   'LICENSE',
 ];

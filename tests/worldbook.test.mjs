@@ -93,17 +93,21 @@ test('JSON：四个条目，字段与 v3.3 的世界书相同；能往返；EJS 
 
 test('核心：取上游人格与机制部分；不读 MVU 路径、不带书海与多核心管理；保留黑幕完整机制、附加设定、主题与称呼', () => {
   assert.ok(built.upstreamLines >= 1900, String(built.upstreamLines));
-  assert.equal(built.upstreamVersion, '2026.11.22.3');
-  assert.ok(core.startsWith('<%_ /* READER_II_WORLDBOOK core vtest · 上游 reader-core v2026.11.22.3 */_%>\n'));
+  assert.equal(built.upstreamVersion, '2026.11.26.1');
+  assert.ok(core.startsWith('<%_ /* READER_II_WORLDBOOK core vtest · 上游 reader-core v2026.11.26.1 */_%>\n'));
   for (const token of ['getMessageVar(', 'setMessageVar(', 'dream_black_author_prompt', 'DREAM_WORLDBOOK', '"op":', '99999', '书海', 'dream_core_manager']) {
     assert.ok(!core.includes(token), token);
   }
   for (const token of ["getLocalVar('dream_letter_limit')", "getLocalVar('dream_user_address')", "getLocalVar('dream_extra_settings')", '_dream_theme_place', "'海滨咖啡馆'", "'茶楼'", '消耗9999 FP', '"action":"theme_write"', '"action":"tone_apply"', '"action":"entity_manifest"', 'kuromaku_kill', 'kuromaku_ending', "_reader_get('进度', 0)"]) {
     assert.ok(core.includes(token), token);
   }
-  for (const id of ['classic', 'victoria1', 'western_short', 'black_knit', 'knit_linen', 'white_mohair', 'dino_pajama', 'cold_look', 'white_hoodie', 'jacket_work', 'nailong_pajama']) {
-    assert.ok(core.includes(`"${id}": "`) && core.includes(`_dreamAppearance === '${id}'`), id);
+  /* 上游三个主题（含咖啡馆）共用一张装扮表；主形象与 IF 形象都从表里取，不再各写一遍咖啡馆的 EJS 分支。 */
+  for (const id of ['default', 'classic', 'victoria1', 'western_short', 'black_knit', 'knit_linen', 'white_mohair', 'dino_pajama', 'cold_look', 'white_hoodie', 'jacket_work', 'nailong_pajama']) {
+    assert.equal(core.split(`"${id}": "`).length - 1, 3, id);
+    assert.ok(!core.includes(`_dreamAppearance === '${id}'`) && !core.includes(`_dreamSubAppearance === '${id}'`), id);
   }
+  assert.ok(core.includes('此刻形象: <%- _dream_theme_appearance(_dreamAppearance) %>'));
+  assert.ok(core.includes('当前IF形象:\n      <%- _dream_theme_appearance(_dreamSubAppearance) %>'));
 });
 
 test('锚点失效或区间内容变了时报错，并指出是哪一处', () => {

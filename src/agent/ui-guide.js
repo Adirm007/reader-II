@@ -14,7 +14,7 @@
     ['ra-guide-frontend', '前端设置调整'],
     ['ra-guide-card', '卡内使用功能'],
     ['ra-guide-agent', 'Agent 功能'],
-    ['ra-guide-director', '单卷群像导演']
+    ['ra-guide-director', '单卷群像导演'], ['ra-guide-skills', 'Skill']
   ];
 
   function tile(title, body) {
@@ -62,7 +62,7 @@
       + '<div class="ra-guide-grid">'
       + tile('专业制卡与排错工具箱', '自动探测并接入酒馆常用插件：<b>MVU</b> 支持只读查看与 <code>mvu_test_update</code> 无副作用试跑更新；<b>EJS</b> 支持只读语法检查、变量表与开关检查；<b>小白X</b> 同时支持变量 2.0（<code>&lt;state&gt;</code> / JSON 批量写入 / 模板查看）与变量 3.0（规则导出、草案校验试算、动作预览/结算与撤销）。')
       + tile('按需知识库（kb:/）', '内置 MVU Beta &amp; MVUzod、EJS 提示词模板、小白X 2.0/3.0、制卡流程、故障排查、插件对接、MCP 与设备开发等技能；需要更细文档时自动按需拉取上游手册并缓存，也可在 <code>ws:/skills/</code> 编写个人工作流。')
-      + tile('多对话、编辑与按轮撤销', '助手对话按角色卡隔离，支持新建/切换/删除线程、编辑任意历史消息，以及在回复中直接渲染生成的图片与视频。助手每次文件修改都会留存镜像，可在「设置 → 改动记录」按轮一键撤销。')
+      + tile('多对话、编辑与按轮撤销', '助手对话按角色卡隔离，支持新建/切换/删除线程、编辑任意历史消息（下一轮按改后的原文发给模型；自己的消息可改完直接「发送」，从这条重新回答），以及在回复中直接渲染生成的图片与视频。助手每次文件修改都会留存镜像，可在「设置 → 改动记录」按轮一键撤销。')
       + tile('子代理与外部扩展', '复杂任务可派发给子代理执行；通过 <code>gh:/</code> 直接浏览 GitHub 仓库并支持 <code>github_push</code> 推送工作区文件；接入 MCP 服务器与后端伴侣后，还可操作本地文件、运行命令与驱动无头浏览器验证页面。')
       + '</div>'
       + '<h4 class="ra-sub">VFS 路径速查</h4>'
@@ -111,7 +111,7 @@
       }).join('');
     }
     function contentHtml() {
-      return frontendCard(view.card) + cardFeaturesCard(view.card) + agentCard(view.card) + directorCard(view.card);
+      return frontendCard(view.card) + cardFeaturesCard(view.card) + agentCard(view.card) + directorCard(view.card) + view.card('ra-guide-skills', 'Skill', '<p class="ra-note">' + modules.copy('guide.skills.body') + '</p>');
     }
     return { sections: SECTIONS, tocHtml: tocHtml, contentHtml: contentHtml };
   }

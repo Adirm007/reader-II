@@ -227,6 +227,7 @@
         if (Array.isArray(turn.images) && turn.images.length) item.images = turn.images;
         if (Array.isArray(turn.videos) && turn.videos.length) item.videos = turn.videos;
         if (turn.interrupted === 'aborted' || turn.interrupted === 'error') item.interrupted = turn.interrupted;
+        if (Number(turn.changes) > 0) item.changes = Math.floor(Number(turn.changes));
         output.turns.push(item);
       });
       /* 旧聊天可以继续翻阅。第一次写入新版历史时，把之前的聊天整体留在整理起点之前。 */
@@ -338,15 +339,25 @@
       return { id: 'greeting', role: 'assistant', text: text, at: 0 };
     }
 
-    async function editHistoryTurn(id, text, snapshot) {
+    /*
+     * 改一条消息。改的是存档里的原文：下一轮请求照改后的发给模型（被摘要盖住的，那份摘要作废，改回照原文带历史）。
+     * options.resend（编辑框里的「发送」，只限用户消息）：改完从这条重新发送。这条之后的记录是按改前的原话答的，一并删掉；
+     * 记忆整理的进度退回到这条之前，改后的原话会重新整理。之后由 run(text, { resend: id }) 接着这条答。
+     */
+    async function editHistoryTurn(id, text, snapshot, options) {
+      var resend = !!(options && options.resend);
       if (deps.history.ready) await deps.history.ready();
       if (!snapshot || snapshot.chatKey !== kit.chatKey()) throw new Error('聊天已切换，请在当前对话重新编辑');
       if (snapshot.threadId !== undefined && snapshot.threadId !== threadId()) throw new Error('助手对话已切换，请重新编辑');
       if (current) throw new Error('请先停止本次任务再编辑消息');
       if (typeof text !== 'string') throw new Error('请输入消息文本');
+      /* 照常发送的消息都去掉首尾空白，重新发送的也一样（run 要据此认出这条）。 */
+      if (resend && !(text = text.trim())) throw new Error('请输入要发送的内容');
       var history = readHistory();
+      var before = resend ? readHistory() : null;
       var turn = history.turns.find(function (item) { return item.id === id; });
       var isGreeting = id === 'greeting' && !history.turns.length;
+      if (resend && (isGreeting || (turn && turn.role !== 'user'))) throw new Error('只有用户消息可以重新发送');
       if (isGreeting) {
         turn = getGreeting();
         turn.id = turnId();
@@ -366,6 +377,12 @@
         else delete history.checkpoint;
       }
       turn.text = text;
+      if (resend) {
+        var at = history.turns.indexOf(turn);
+        history.turns.splice(at + 1);
+        turn.at = Date.now();
+        history.extracted = Math.min(Number(history.extracted) || 0, at);
+      }
       try {
         if (!await writeHistory(history, { saveNow: true })) throw new Error('酒馆未能保存这条消息');
       } catch (error) {
@@ -373,7 +390,8 @@
           var latest = readHistory();
           var saved = latest.turns.find(function (item) { return item.id === turn.id; });
           if (saved && saved.text === text) {
-            if (isGreeting) latest.turns.splice(latest.turns.indexOf(saved), 1);
+            if (before) { latest.turns = before.turns; latest.extracted = before.extracted; }
+            else if (isGreeting) latest.turns.splice(latest.turns.indexOf(saved), 1);
             else saved.text = snapshot.originalText;
             if (oldCheckpoint) latest.checkpoint = oldCheckpoint;
             await writeHistory(latest);
@@ -780,7 +798,11 @@
       return '[当前计划]\n' + todos.map(function (item) { return mark[item.status] + ' ' + item.text; }).join('\n');
     }
 
-    function basePath(path) { return String(path).split('#')[0]; }
+    var executor = modules.createToolExecutor({ vfs: vfs, registry: registry, journal: journal, permissions: permissions,
+      unbound: unbound, settings: function () { return settings; }, check: assertRunActive,
+      /* Skill 运行时比助手晚建：用到时再去 ReaderII.skills 上找。 */
+      report: function (paths) { var rt = env.host && env.host.ReaderII && env.host.ReaderII.skills; return rt && typeof rt.report === 'function' ? rt.report(paths) : ''; } });
+    var toolAccess = executor.access, execute = executor.execute;
 
     function assertRunActive(chatKey, signal) {
       if ((signal && signal.aborted) || kit.chatKey() !== chatKey ||
@@ -789,22 +811,6 @@
         error.name = 'AbortError';
         throw error;
       }
-    }
-
-    /* 预检和实际调用解析同一份定义，包括随路径变化的范围及会话授权键。 */
-    function toolAccess(def, args, ctx) {
-      var effect = modules.resolveToolField(def.effect, args, 'write', ctx);
-      var scope = modules.resolveToolField(def.scope, args, 'tavern', ctx);
-      var paths = [];
-      try { paths = typeof def.paths === 'function' ? (def.paths(args) || []) : []; } catch (error) { paths = []; }
-      var canon = paths.map(function (path) { try { return vfs.parse(path).canonical; } catch (error) { return String(path); } });
-      /* 没有 VFS 路径的工具用 target 给权限规则匹配（网址、cmd:命令）；sessionKey 决定「本次对话都允许」记在什么上。 */
-      var target = String(modules.resolveToolField(def.target, args, '') || '');
-      var request = { effect: effect, scope: scope, path: canon[0] || target || (args.path ? String(args.path) : ''), tool: def.name };
-      if (def.confirmEach === true) request.confirmEach = true;
-      var sessionKey = modules.resolveToolField(def.sessionKey, args, '');
-      if (sessionKey) request.key = String(sessionKey);
-      return { request: request, paths: canon };
     }
 
     /*
@@ -834,95 +840,6 @@
         plan.push({ def: def, args: coerced.args, id: round + '-' + index });
       }
       return plan;
-    }
-
-    /* 执行一次工具调用，返回 { status: ok | error | denied, body: 交还给模型的结果正文, step: 给界面的记录 } */
-    async function execute(def, args, id, state) {
-      var access = toolAccess(def, args, state.toolCtx);
-      var request = access.request, canon = access.paths;
-      var effect = request.effect, scope = request.scope;
-      var alwaysLabel = String(modules.resolveToolField(def.alwaysLabel, args, '') || '');
-      var description = typeof def.describe === 'function' ? def.describe(args) : def.name;
-      var signature = def.name + ':' + JSON.stringify(args);
-      state.emit({ type: 'tool_start', id: id, name: def.name, args: args, tier: effect, description: description });
-      function finish(status, body, step) {
-        state.emit(Object.assign({ type: 'tool_end', id: id, name: def.name }, step));
-        return { status: status, body: body, step: Object.assign({ name: def.name, args: args }, step) };
-      }
-      if (unbound() && (scope === 'chat' || scope === 'card')) {
-        var missing = '此助手对话未绑定角色卡。请在对应角色卡的助手对话中执行。';
-        return finish('denied', missing, { ok: false, denied: true, summary: missing });
-      }
-      var cacheable = effect === 'read' && def.volatile !== true;
-      var auth = permissions.evaluate(request);
-      if (auth.code === 'mode_required' && !state.skipModeReview && typeof state.opts.reviewPermission === 'function') {
-        var retry = false;
-        try {
-          retry = await state.opts.reviewPermission({ name: def.name, path: request.path, description: description,
-            currentMode: auth.currentMode, requiredMode: auth.requiredMode, signal: state.toolCtx.signal });
-        } catch (error) { /* 没有收到用户的继续指令时保持原判定。 */ }
-        assertRunActive(state.chatKey, state.toolCtx.signal);
-        if (retry === true) auth = permissions.evaluate(request);
-        else {
-          state.skipModeReview = true;
-          auth.reason += ' 用户选择本任务保持当前档位。';
-        }
-      }
-      if (auth.decision === 'ask') {
-        var reply = 'deny';
-        if (typeof state.opts.confirm === 'function') {
-          state.emit({ type: 'confirm', id: id, name: def.name, description: description, tier: effect });
-          try { reply = await state.opts.confirm({ id: id, name: def.name, args: args, tier: effect, scope: scope, path: request.path, description: description, alwaysLabel: alwaysLabel, confirmEach: request.confirmEach }); }
-          catch (error) { reply = 'deny'; }
-        } else auth.reason = '这个操作需要用户确认，但当前界面无法询问。请告诉用户到助手面板里操作，或在设置里调整确认方式。';
-        assertRunActive(state.chatKey, state.toolCtx.signal);
-        var latest = permissions.evaluate(request);
-        if (latest.decision === 'deny') return finish('denied', latest.reason, { ok: false, denied: true, summary: '未执行：' + latest.reason });
-        if (reply === 'always') { permissions.allowSession(request); reply = 'allow'; }
-        auth.decision = reply === 'allow' ? 'allow' : 'deny';
-        if (auth.decision === 'deny' && !auth.reason) auth.reason = '用户拒绝了该操作，请直接向用户说明当前状态并询问下一步安排。';
-      }
-      if (auth.decision !== 'allow') return finish('denied', auth.reason, { ok: false, denied: true, summary: '未执行：' + auth.reason });
-      if (cacheable && Object.prototype.hasOwnProperty.call(state.seen, signature)) {
-        return finish('ok', state.seen[signature] + '\n（复用本次运行中相同调用的结果。）', { ok: true, reused: true, summary: '重复调用，复用结果' });
-      }
-      try {
-        await registry.emit('tool:before', { name: def.name, args: args, effect: effect, scope: scope });
-        /* 核心工具的写入由 VFS 留镜像；其他工具声明了 paths 的，在这里留。 */
-        var snapshot = effect !== 'read' && effect !== 'net' && state.run && def.toolset !== 'core' ? canon.map(basePath) : [];
-        for (var before = 0; before < snapshot.length; before += 1) {
-          assertRunActive(state.chatKey, state.toolCtx.signal);
-          try { await journal.capture(state.run, snapshot[before], await vfs.readText(snapshot[before])); } catch (error) { /* 留不了镜像不阻止执行 */ }
-        }
-        assertRunActive(state.chatKey, state.toolCtx.signal);
-        /* 写入即使最后报错，也可能已经改动了其中一部分。 */
-        if (effect !== 'read') state.seen = Object.create(null);
-        var value;
-        try { value = await def.run(args, state.toolCtx); }
-        finally {
-          for (var after = 0; after < snapshot.length; after += 1) {
-            assertRunActive(state.chatKey);
-            try { await journal.settle(state.run, snapshot[after], await vfs.readText(snapshot[after])); } catch (error) { /* ignore */ }
-          }
-        }
-        if (effect !== 'read' && state.run && modules.resolveToolField(def.irreversible, args, false)) journal.note(state.run, description + '（无法自动撤销）');
-        assertRunActive(state.chatKey, state.toolCtx.signal);
-        var body = protocol.serialize(value, settings.resultCap);
-        if (modules.isObject(value) && value.ok === false) {
-          var explanation = [value.error, value.reason, value.note].find(function (item) { return typeof item === 'string' && item.trim(); }) || body;
-          var summary = explanation.replace(/\s+/g, ' ').slice(0, 200);
-          await registry.emit('tool:after', { name: def.name, args: args, ok: false, error: summary });
-          return finish('error', body, { ok: false, tier: effect, summary: summary });
-        }
-        if (cacheable) state.seen[signature] = body;
-        await registry.emit('tool:after', { name: def.name, args: args, ok: true });
-        return finish('ok', body, { ok: true, tier: effect, summary: body.replace(/\s+/g, ' ').slice(0, 200) });
-      } catch (error) {
-        if (error && error.name === 'AbortError') throw error;
-        var message = String(error && error.message || error).slice(0, 600);
-        await registry.emit('tool:after', { name: def.name, args: args, ok: false, error: message });
-        return finish('error', message, { ok: false, summary: message });
-      }
     }
 
     /* ---------- 工具调用方式：原生函数调用 / 文本协议 ---------- */
@@ -1205,7 +1122,8 @@
     }
 
     /*
-     * options: { persona, onEvent(event), confirm(request) → 'allow' | 'always' | 'deny', signal, remember = true, lite, plotContext }
+     * options: { persona, onEvent(event), confirm(request) → 'allow' | 'always' | 'deny', signal, remember = true, lite, plotContext,
+     *            resend（重新发送的那条用户消息的 id，见 editHistoryTurn） }
      * 返回 { answer, steps: [{ name, args, ok, summary }], aborted, error, runId, protocol }
      */
     async function run(userInput, options) {
@@ -1255,6 +1173,8 @@
           if (opts.remember === false || kit.chatKey() !== job.key || threadId() !== job.thread) return;
           var reply = { id: turnId(), role: 'assistant', text: interrupted ? interruptedText(interrupted) : result.answer, at: Date.now() };
           if (interrupted) reply.interrupted = interrupted;
+          /* 这一轮写进「改动记录」的处数：重新发送要删掉这条回复时，界面据此提醒改动不会跟着撤回。 */
+          if (record && record.changes) reply.changes = record.changes;
           if (images.length) reply.images = images;
           if (videos.length) reply.videos = videos;
           if (usedTools.length) reply.tools = usedTools;
@@ -1288,13 +1208,18 @@
          * 存不上（例如别的标签页正在改同一条对话）时照旧在收尾时连同回复一起写，运行本身不受影响。
          */
         if (opts.remember !== false) {
-          var pendingTurn = { id: turnId(), role: 'user', text: input, at: Date.now() };
-          try {
-            if (await updateHistory(function (latest) {
-              if (latest.threadId && latest.threadId !== job.thread) throw new Error('助手对话已切换');
-              latest.turns.push(pendingTurn);
-            })) job.userTurn = pendingTurn;
-          } catch (error) { /* 见上 */ }
+          /* 重新发送（opts.resend）：editHistoryTurn 已把改好的这条留作对话的最后一条，这一轮直接接着它答，不再另存一遍。 */
+          var resendTurn = opts.resend ? readHistory().turns.slice(-1)[0] : null;
+          if (resendTurn && resendTurn.id === opts.resend && resendTurn.role === 'user' && resendTurn.text === input) job.userTurn = resendTurn;
+          else {
+            var pendingTurn = { id: turnId(), role: 'user', text: input, at: Date.now() };
+            try {
+              if (await updateHistory(function (latest) {
+                if (latest.threadId && latest.threadId !== job.thread) throw new Error('助手对话已切换');
+                latest.turns.push(pendingTurn);
+              })) job.userTurn = pendingTurn;
+            } catch (error) { /* 见上 */ }
+          }
           checkActive();
         }
         await connectors.prepare(signal);

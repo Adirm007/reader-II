@@ -181,10 +181,16 @@
         }
         next = JSON.stringify(pointerSet(doc, parsed.pointer, value), null, 1);
       }
-      if (journal && run) await journal.capture(run, basePath, before === undefined ? null : before);
+      // 单个变量的写入单独留镜像，聊天中的其他变量更新时仍可撤销这一项。
+      var leaf = journal && run && run.fieldSnapshots && parsed.mount === 'var' && /^\/[^/]+$/.test(parsed.pointer) &&
+        before != null && (!existing.found || typeof existing.value === typeof value && typeof value !== 'object');
+      var recordPath = leaf ? parsed.canonical : basePath;
+      var original = leaf ? (existing.found ? String(existing.value) : null) : before;
+      if (journal && run) await journal.capture(run, recordPath, original == null ? null : original);
       if (checkContext) checkContext();
       await target.write(parsed.segs, next);
-      if (journal && run) await journal.settle(run, basePath, typeof target.read === 'function' ? await target.read(parsed.segs) : next);
+      if (journal && run) await journal.settle(run, recordPath, leaf ? await readText(recordPath) :
+        typeof target.read === 'function' ? await target.read(parsed.segs) : next);
       notify(parsed, false);
       return { path: parsed.canonical, created: before === null || before === undefined, chars: String(text).length };
     }

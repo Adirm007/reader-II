@@ -685,6 +685,42 @@ test('线程双方消息可编辑，保留工具记录与长原文，下一轮�
   assert.equal(new Set(turns.map(t => t.id)).size, 4);
 });
 
+test('从较早的一条重新发送：之后的记录与盖住它的摘要作废，记忆整理退回这条之前，存盘失败原样保留', async () => {
+  let history, diskFailure = false;
+  const { agent, llmCalls } = makeHost({ replies: ['新回答。'], inspectHistory(store) {
+    history = store;
+    const write = store.write;
+    store.write = (...args) => { if (diskFailure) throw new Error('磁盘不可写'); return write(...args); };
+  } });
+  await history.ready();
+  await history.write({ extracted: 4, checkpoint: { text: '旧摘要', throughId: 'a1' }, turns: [
+    { id: 'u1', role: 'user', text: '第一问', at: 1 },
+    { id: 'a1', role: 'assistant', text: '第一答', at: 1 },
+    { id: 'u2', role: 'user', text: '第二问', at: 2 },
+    { id: 'a2', role: 'assistant', text: '第二答', at: 2, changes: 2 },
+  ] });
+  const snapshot = (originalText) => ({ chatKey: '0|chat-1', originalText });
+  diskFailure = true;
+  await assert.rejects(agent.editHistoryTurn('u1', '改过的第一问', snapshot('第一问'), { resend: true }), /磁盘不可写/);
+  diskFailure = false;
+  same(agent.getHistory().map((turn) => turn.id), ['u1', 'a1', 'u2', 'a2']);
+  assert.equal(agent.getHistory()[3].changes, 2);
+  assert.equal(history.read().checkpoint.text, '旧摘要');
+  await agent.editHistoryTurn('u1', '改过的第一问', snapshot('第一问'), { resend: true });
+  same(history.read().turns.map((turn) => [turn.id, turn.text]), [['u1', '改过的第一问']]);
+  assert.equal(history.read().extracted, 0);
+  assert.equal(history.read().checkpoint, undefined);
+  await agent.run('改过的第一问', { lite: true, resend: 'u1' });
+  same(llmCalls[0].filter((turn) => turn.role !== 'system').map((turn) => [turn.role, turn.content]), [['user', '改过的第一问']]);
+  same(agent.getHistory().map((turn) => [turn.id === 'u1', turn.role, turn.text]), [[true, 'user', '改过的第一问'], [false, 'assistant', '新回答。']]);
+
+  /* 写进「改动记录」的一轮，回复上记着处数：重新发送要删它时界面据此提醒。 */
+  const changed = makeHost({ replies: [call('edit', { path: 'wb:/设定集/王都', old: '人口十万', new: '人口九万' }), '改好了。'] });
+  await changed.agent.run('改人口', { confirm: () => 'allow' });
+  assert.match(changed.worldbooks.设定集[0].content, /人口九万/);
+  assert.equal(changed.agent.getHistory().at(-1).changes, 1);
+});
+
 test('消息改动冲突、聊天切换、存盘失败都保留其余记录', async () => {
   let diskFailure = false;
   const { agent, ctx } = makeHost({ replies: ['回答。'], inspectHistory(history) {
