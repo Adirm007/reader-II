@@ -1,23 +1,9 @@
 {
   "repository": "Adirm007/reader",
-  "commit": "dd791b96facbf53b302cc8035779b7c5e7029d5d",
-  "release": "2026.11.26.1",
-  "dirty": [
-    " M source/black-author.prompt.json",
-    " M source/controller-adapter.js",
-    " M source/core-runtime.mjs",
-    " M source/legacy-body.html",
-    " M source/legacy-letter-body.html",
-    " M source/legacy-reader.js",
-    " M source/letter-body.html",
-    " M source/letter.js",
-    " M source/reader-ui-switch.js",
-    " M source/reader-ui.js",
-    " M worldbook/notes.txt",
-    " M \"worldbook/\\350\\257\\273\\350\\200\\205\\346\\240\\270\\345\\277\\203\\346\\234\\254\\344\\275\\223.txt\"",
-    "?? source/expr-catalog.js"
-  ],
-  "syncedAt": "2026-11-29T21:09:46.308Z",
+  "commit": "c48d759356a0d77168a6fb3bdf01280ff7e147a2",
+  "release": "2026.11.30.1",
+  "dirty": [],
+  "syncedAt": "2026-11-30T01:11:33.066Z",
   "files": {
     "LICENSE": {
       "bytes": 2109,
@@ -181,19 +167,19 @@
     },
     "source/reader-ui.js": {
       "bytes": 130491,
-      "sha256": "a8dd2bb130966f889666151f9e56a83c5d77bbe16bc5ccc874cf33dd11d6ce35"
+      "sha256": "082afae37ae79ec4d6c79b9319e69dee35c49e09e5d0485261ec94fa3a67aa53"
     },
     "source/template-system.js": {
       "bytes": 67122,
       "sha256": "411f010ae493060414baaada7c29556dc34351c584b7628302c5a83aca419014"
     },
     "worldbook/notes.txt": {
-      "bytes": 2903,
-      "sha256": "3452742378e9cfd981fa28c93d3aa80b6e1b812462ab00af88b9903d2d73ed16"
+      "bytes": 3045,
+      "sha256": "48a89b754a3f57cc2a7fed7a09c38a6cdb1396a11dd99766964cd62758854fb4"
     },
     "worldbook/读者核心本体.txt": {
-      "bytes": 339521,
-      "sha256": "c51172a63ee0c4e88decf4c39123afad1ff63dcbe047d9258fe60392c20660e7"
+      "bytes": 339126,
+      "sha256": "a0173739ab0932a783e6f9f3326f0731d3f95920287a6fa35f07247dd6f0a94d"
     }
   }
 }

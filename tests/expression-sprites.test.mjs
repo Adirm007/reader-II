@@ -121,10 +121,10 @@ test('readerOutfit：三主题十二套取自上游同一张装扮表；五套�
 });
 
 function exprTable(prompt) {
-  const lines = prompt.split(/\r?\n/), at = lines.findIndex((line) => /^\s*可用表情序号表（/.test(line));
+  const lines = prompt.split(/\r?\n/), at = lines.findIndex((line) => /^\s*表情表:\s*$/.test(line));
   if (at < 0) return null;
   const ids = [];
-  for (let i = at + 1; i < lines.length && /^ {8}\S/.test(lines[i]); i++) for (const m of lines[i].matchAll(/=(\d+)/g)) ids.push(Number(m[1]));
+  for (let i = at + 1; i < lines.length && /^ {8}\S/.test(lines[i]); i++) for (const m of lines[i].matchAll(/(?:^|\s)(\d{1,2})(?=[^\d\s])/g)) ids.push(Number(m[1]));
   return ids;
 }
 
