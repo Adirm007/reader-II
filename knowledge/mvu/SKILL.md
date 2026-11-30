@@ -92,7 +92,7 @@ $(() => { registerMvuSchema(Schema); });
 
 ### (3) 变量列表与 `[mvu_update]` 更新规则（世界书）
 - **变量列表条目**（常驻，通常放聊天末尾附近深度 1）：用 `{{format_message_variable::stat_data}}` 把当前变量完整展示给 AI。
-- **`[mvu_update]` 更新规则条目**（条目名带 `[mvu_update]`）：用 YAML 风格描述每个变量的 `type`、`range`、`category`、`format`、`check`（条件）与更新格式示例；多变量共有规则可用 `${变量A|变量B}` 合并书写。
+- **`[mvu_update]` 更新规则条目**（条目名带 `[mvu_update]`）：用 YAML 风格描述每个变量的 `type`、`range`、`category`、`format`、`check`（条件）与更新格式示例；多变量共有规则可用 `${变量A|变量B}` 合并书写。编写规则提示词时避免“粉红大象效应”，正向写清触发条件与更新方式即可，不要浪费 token 去禁止模型本来就不会做或已由 `_`/`$` 前缀、`$meta`、Zod Schema 兜底的事。
 - **`[mvu_plot]` 双模型分流（可选）**：当玩家启用 MVU 分步/额外模型总结更新时，带 `[mvu_plot]` 的条目只在正文阶段生效，带 `[mvu_update]` 的条目只在变量更新阶段生效。
 
 ### (4) 正则脚本（角色卡局部正则）

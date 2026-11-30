@@ -98,7 +98,7 @@ description: 编写、修改与调试 Reader-II Skill 行为包：ws:/skills/<�
 
 ## 6. 提示词、模板与上下文变量
 
-- **提示词部件（`system[]` / `user[]`）**：支持字符串模板、`@skill`（本包 `SKILL.md` 去 frontmatter 正文）、`@knowledge:<名>`（缺时警告跳过，`required: true` 报错）、`@file:prompts/x.md`、`{ label, text }`（`text` 为空整块跳过）。**固定指令放 `system[]` 以命中前缀缓存，动态输入放 `user[]`**。
+- **提示词部件（`system[]` / `user[]`）**：支持字符串模板、`@skill`（本包 `SKILL.md` 去 frontmatter 正文）、`@knowledge:<名>`（缺时警告跳过，`required: true` 报错）、`@file:prompts/x.md`、`{ label, text }`（`text` 为空整块跳过）。**固定指令放 `system[]` 以命中前缀缓存，动态输入放 `user[]`**；编写步骤提示词或注入正文的文本时避免“粉红大象效应”，正向写清目标与格式即可，不要浪费 token 去禁止模型本来就不会做、做不了或已由 schema 与步骤契约兜底的事。
 - **模板与表达式**：`${表达式}` 求值；整串仅一个表达式时保留原类型（对象/数组/数字/布尔）；`$${` 输出字面 `${`。支持 `.` `[]` 算术 比较 逻辑 `?:` `??` `in`，禁止原型键。内置函数：`len`、`clip`、`join`、`split`、`lines`、`json`、`parse_json`、`lower`、`upper`、`trim`、`replace`、`match`、`now`、`date`、`floor`、`hash`、`files.exists`、`ledger.unprocessed`。
 - **严禁使用酒馆宏或 EJS**：不要在 `skill.json` 或提示词里写双花括号宏或尖括号百分号模板（运行时会自动失活），主角名请用 `${user.name}`。
 - **上下文变量**：`trigger`（`on`,`type`,`floor`,`userInput`,`userFloor`,`ai`,`hash`,`swipe`,`group`,`speaker`,`round`,`event`,`data`）、`chat`（`key`,`hash`,`name`）、`card`（`hash`,`name`）、`user`（`name`）、`settings`、`state`、`vars`、`steps`、`input`、`prompt`（`length`）、`storage`（`root`,`global`,`card`,`chat`,`run`）、`skill`（`name`,`title`,`body`）、`now`。

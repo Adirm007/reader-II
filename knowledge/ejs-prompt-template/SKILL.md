@@ -4,7 +4,7 @@ description: 酒馆 EJS（ST-Prompt-Template）语法、@@ 装饰器、作用域
 ---
 # 酒馆 EJS（ST-Prompt-Template）
 
-用于编写和排查酒馆世界书、角色卡、预设和正则中的 `<% ... %>` 动态模板。
+用于编写和排查酒馆世界书、角色卡、预设和正则中的 `<% ... %>` 动态模板。编写模板内输出给模型的提示词文本时避免“粉红大象效应”：直接正向写清当前状态下的要求，不要浪费 token 去禁止模型本来就不会做、做不了或未在当前条件分支中出现的事。
 需要查阅上游完整语法表与全部装饰器清单时，按需读取：
 - `kb:/ejs-prompt-template/reference.md`（中文语法与函数参考）
 - `kb:/ejs-prompt-template/features.md`（中文功能与装饰器）
