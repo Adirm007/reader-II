@@ -13,6 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { EXT_MODULES, bundle } from '../build.mjs';
+import { assertGeminiSchema } from './fixtures/gemini-schema.mjs';
 
 const CODE = bundle(EXT_MODULES);
 const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
@@ -133,6 +134,7 @@ function makeHost(options = {}) {
   host.window = host;
   host.parent = host;
   vm.createContext(host);
+  if (options.beforeRun) options.beforeRun(host);
   vm.runInContext(CODE, host, { filename: 'reader-ii.ext.js' });
   const agent = host.ReaderII.agent;
   const run = (input, extra = {}) => agent.run(input, { onEvent: (event) => log.events.push(event), confirm: async () => 'allow', ...extra });
@@ -1023,7 +1025,8 @@ test('预设工具和格式化脚本与助手原生调用、文本回退和适�
     assert.equal(second.answer, '文本读回成功。', source);
     assert.equal(second.protocol, 'text');
     same(second.steps.map(step => step.name), ['read']);
-    const schema = { name: 'mapping', strict: true, value: { type: 'object' } };
+    /* 满足 OpenAI strict 子集的 schema 原样带 strict:true（不满足的由网关改成 strict:false，见 schema-dialect.test.mjs） */
+    const schema = { name: 'mapping', strict: true, value: { type: 'object', additionalProperties: false, required: ['valid'], properties: { valid: { type: 'boolean' } } } };
     const compiled = await fixture.llm.generate({ system: 'Return JSON', userInput: 'fixture', route: 'adapt', jsonSchema: schema });
     assert.deepEqual(JSON.parse(compiled), { valid: true });
     assert.equal(presetHooks, 0);
@@ -1032,6 +1035,30 @@ test('预设工具和格式化脚本与助手原生调用、文本回退和适�
     assert.equal(bodies.length, 6);
     assert.ok(bodies.every(b => b.stream === false && !JSON.stringify(b).includes('soliumbra_reply')));
     same(bodies.at(-1).json_schema, schema);
+  }
+});
+
+test('助手的全部内置工具按 Gemini 方言收窄后都是它收得下的声明（整数 enum、开放对象、空对象都不会再让请求 400）', () => {
+  const registries = [];
+  const { host, protocol } = makeHost({
+    beforeRun: (target) => {
+      target.__ReaderIIModules = new Proxy({}, {
+        set(modules, key, value) {
+          modules[key] = key !== 'createRegistry' ? value : (...args) => { const registry = value(...args); registries.push(registry); return registry; };
+          return true;
+        },
+      });
+    },
+  });
+  const defs = new Map();
+  for (const registry of registries) for (const def of registry.tools()) defs.set(def.name, def);
+  assert.ok(defs.has('adapt_variables') && defs.has('read'), [...defs.keys()].join(','));
+  const body = { chat_completion_source: 'makersuite', model: 'gemini-3-pro', tools: [...defs.values()].map((def) => protocol.toolSchema(def)) };
+  host.__ReaderIIModules.schemaDialect.fit(body);
+  same(body.tools.map((tool) => tool.function.name), [...defs.keys()]);
+  for (const tool of body.tools) {
+    assert.match(tool.function.name, /^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$/);
+    if (tool.function.parameters) assertGeminiSchema(tool.function.parameters, tool.function.name);
   }
 });
 

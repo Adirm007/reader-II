@@ -703,9 +703,10 @@
         if (request.signal && request.signal.aborted) throw abortError();
         var generationId = String(request.generationId || 'reader-llm') + '-' + Date.now().toString(36) + '-' + (++sequence).toString(36);
         var collector = streamCollector(request);
+        var plans = {};
         try {
           var result = await raceOnce(async function (signal) {
-            var live = Object.assign({}, request, { signal: signal, streamCollector: collector });
+            var live = Object.assign({}, request, { signal: signal, streamCollector: collector, schemaFit: plans });
             if (isolatedRoute(request)) {
               var ctx = nativeContext();
               if (ctx && typeof ctx.getRequestHeaders === 'function' && (api || ctx.mainApi === 'openai')) {
@@ -749,6 +750,7 @@
               ordered_prompts: messages
             };
             if (request.jsonSchema) config.json_schema = modules.clone(request.jsonSchema);
+            fitSchemas(config, plans, schemaTarget(api, request));
             if (api) {
               config.custom_api = Object.assign({}, api);
               if (Number(request.maxTokens) > 0) config.custom_api.max_tokens = Math.trunc(Number(request.maxTokens));
@@ -772,14 +774,14 @@
               if (request.allowEmpty === true) return rich ? parsed : '';
               throw new Error('LLM 未返回可用文本');
             }
-            return parsed.text;
+            return revivedText(parsed.text, plans);
           }
           var text = responseText(result);
           if (!text.trim()) {
             if (request.allowEmpty === true) return '';
             throw new Error('LLM 未返回可用文本');
           }
-          return text;
+          return revivedText(text, plans);
         } catch (error) {
           lastError = error;
           if (error && error.name === 'AbortError') throw error;
@@ -1247,7 +1249,46 @@
       }
       applyBackendParameters(body, request, true);
       if (request.jsonSchema) body.json_schema = modules.clone(request.jsonSchema);
+      fitSchemas(body, request.schemaFit);
       return sendBackendBody(ctx, fetcher, body, request, '独立 API');
+    }
+
+    /*
+     * json_schema 与工具声明发出前按落地的上游方言收窄（reader-schema-dialect.js）：Gemini / Vertex 只认 OpenAPI 子集，
+     * Claude 的结构化输出不收数值与长度约束，OpenAI 的 strict 只收封闭且属性全必填的对象。
+     * 复原计划记在这次尝试的 sink 上，解析回复时据此把「JSON 文本」解回原值、补回没让模型生成的常量。
+     * target 省略时按请求体本身判断；交给酒馆助手代发的配置没有来源字段，由 schemaTarget 按同一条连接给出。
+     */
+    function fitSchemas(body, sink, target) {
+      var dialect = modules.schemaDialect;
+      if (!dialect) return;
+      var plans = dialect.fit(body, target || body);
+      if (sink) { sink.json = plans.json; sink.tools = plans.tools; }
+    }
+
+    function schemaTarget(api, request) {
+      if (api) return { chat_completion_source: api.source || 'openai', model: request.modelOverride || api.model };
+      var ctx = nativeContext() || {};
+      if (ctx.mainApi && ctx.mainApi !== 'openai') return {};
+      var settings = ctx.chatCompletionSettings || hostChatModule && hostChatModule.oai_settings || {};
+      var source = String(settings.chat_completion_source || '');
+      return {
+        chat_completion_source: source, custom_api_format: settings.custom_api_format, opencode_api_format: settings.opencode_api_format,
+        model: request.modelOverride || settings[(source === 'makersuite' ? 'google' : source) + '_model'] || ''
+      };
+    }
+
+    function revivedText(text, plans) {
+      var dialect = modules.schemaDialect;
+      return dialect && plans && plans.json ? dialect.reviveText(text, plans.json) : text;
+    }
+
+    function reviveToolCalls(parsed, plans) {
+      var dialect = modules.schemaDialect;
+      if (!dialect || !plans || !plans.tools) return;
+      parsed.toolCalls.forEach(function (call) {
+        if (plans.tools[call.name]) call.arguments = dialect.reviveArgs(call.arguments, plans.tools[call.name]);
+      });
     }
 
     /*
@@ -1352,6 +1393,7 @@
       var url = String(api.apiurl).replace(/\/+$/, '') + '/chat/completions';
       var body = requestBody(api, messages, request);
       Object.assign(body, compatibleParameters(api.model, request));
+      fitSchemas(body, request.schemaFit, { model: body.model });
       var collector = request.streamCollector && !noStream[streamKey(body, url)] ? request.streamCollector : null;
       body.stream = !!collector;
       var response = await fetcher(url, { method: 'POST', headers: headers, body: JSON.stringify(body), signal: request.signal });
@@ -1421,6 +1463,7 @@
         if (request.jsonSchema) body.json_schema = modules.clone(request.jsonSchema);
         if (!isolated && ctx.eventSource && ctx.eventSource.emit) await ctx.eventSource.emit(eventName, body);
         body.stream = false;
+        fitSchemas(body, request.schemaFit);
         var completion = await sendBackendBody(ctx, fetcher, body, request, '酒馆主 API');
         var choice = completion && completion.choices && completion.choices[0];
         var stopReason = completion && completion.stop_reason || choice && choice.finish_reason;
@@ -1448,6 +1491,7 @@
         data.messages = messages;
         setAgentTools(data);
         applyBackendParameters(data, request, false, yaml);
+        fitSchemas(data, request.schemaFit);
       };
       ctx.eventSource.on(eventName, inject);
       try {
@@ -1490,9 +1534,10 @@
       for (var attempt = 0; attempt <= retries; attempt += 1) {
         if (request.signal && request.signal.aborted) throw abortError();
         var collector = streamCollector(request);
+        var plans = {};
         try {
           var data = await raceOnce(function (signal) {
-            var live = Object.assign({ timeoutMs: timeoutMs }, request, { signal: signal, streamCollector: collector });
+            var live = Object.assign({ timeoutMs: timeoutMs }, request, { signal: signal, streamCollector: collector, schemaFit: plans });
             if (support.via === 'backend') return backendRequest(api, messages, live);
             if (support.via === 'direct') return directRequest(api, messages, live);
             return mainRequest(messages, live);
@@ -1506,6 +1551,7 @@
             }
           }
           var parsed = parseToolResponse(data, !request.textOnly);
+          reviveToolCalls(parsed, plans);
           if (!parsed.text.trim() && !parsed.images.length && !parsed.toolCalls.length && !/^(?:tool_calls|function_call|tool_use)$/.test(parsed.finish) && request.allowEmpty !== true) throw new Error('LLM 未返回可用文本');
           parsed.via = support.via;
           if (collector && collector.received()) parsed.stream = collector.stats();
@@ -1543,6 +1589,8 @@
       };
       if (request.generationId) config.generation_id = String(request.generationId);
       if (request.jsonSchema) config.json_schema = modules.clone(request.jsonSchema);
+      var plans = {};
+      fitSchemas(config, plans, schemaTarget(api, request));
 
       var result;
       if (!api && request.usePreset === true && !isolatedRoute(request)) {
@@ -1567,7 +1615,7 @@
       }
       var text = responseText(result);
       if (!text.trim()) throw new Error('LLM 未返回可用文本');
-      return text;
+      return revivedText(text, plans);
     }
 
     var gateway = {
