@@ -438,8 +438,39 @@
         var active = directory.rows.find(function (item) { return item.id === s.active.id; });
         return active || choose(directory, s.owner, writer);
       });
+      try { await work.drop(threadId, null); } catch (error) { /* 工作记录删不掉只占点空间，对话本身已删除 */ }
       return install(s, result);
     }
+    /*
+     * 每轮运行的工作记录：模型发出的工具调用、工具结果、随这句话附上的附注，照发给模型时的样子按「对话 + 用户那句话」单独存，
+     * 键是 work:<对话 ID>:<用户消息 ID>。不放进对话正文：读历史、刷新面板都要复制正文，工具结果动辄几 MB。
+     * 下一轮原样带给模型（断点续接；前缀一字不变，上游的提示缓存才接得上）。被摘要盖住、重新发送作废、对话删除时一起删。
+     * 账号下所有聊天共用一个库，对话 ID 全局唯一：跑到一半切走聊天，照样写回原对话。
+     */
+    function workPrefix(threadId) { return 'work:' + threadId + ':'; }
+    var work = {
+      load: async function (threadId) {
+        var rows = threadId ? await scope().db.all('kv', workPrefix(threadId)) : [];
+        var map = Object.create(null);
+        (rows || []).forEach(function (row) {
+          if (row && typeof row.turn === 'string' && Array.isArray(row.messages)) map[row.turn] = row;
+        });
+        return map;
+      },
+      save: async function (threadId, record) {
+        if (!threadId || !record || typeof record.turn !== 'string' || !record.turn) return false;
+        await scope().db.put('kv', workPrefix(threadId) + record.turn, record);
+        return true;
+      },
+      /* turnIds 为 null 时删掉这条对话的全部工作记录。 */
+      drop: async function (threadId, turnIds) {
+        if (!threadId) return;
+        var db = scope().db;
+        var keys = Array.isArray(turnIds) ? turnIds.filter(Boolean).map(function (id) { return workPrefix(threadId) + id; })
+          : await db.keys('kv', workPrefix(threadId));
+        await Promise.all((keys || []).map(function (item) { return db.del('kv', item); }));
+      }
+    };
     /* IndexedDB 的目录事务和正文读取之间可插入别的操作。排队到缓存安装完毕，
        避免旧刷新最后返回，盖过较新的选择或已写入的消息。 */
     function queued(action) {
@@ -460,7 +491,7 @@
       checkpoint: function () { var data = scope().data; return data && modules.clone(data.checkpoint); },
       list: function () { return modules.clone(scope().rows).sort(function (a, b) { return b.updated - a.updated; }); },
       persistent: function () { return scope().remembered; },
-      create: newThread, select: queued(select), remove: queued(remove), handoff: newThread
+      create: newThread, select: queued(select), remove: queued(remove), handoff: newThread, work: work
     };
   }
 

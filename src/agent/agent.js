@@ -76,6 +76,18 @@
   var USER_ECHO_ITEM_CHARS = 12000;
   var USER_ECHO_STORE_CHARS = 48000;
   var USER_ECHO_FALLBACK = '（此前用户说过的话较多，要点已整理进下面的工作摘要。）';
+  /*
+   * 连接类故障（断网、代理掉线、上游 5xx、限流、过载）：网关已经快速重试过两次，还不行就在这里多等一会儿再试，
+   * 一次比一次等得久；仍然不行才结束这一轮（工作记录已经存下，之后说「继续」能从断点接着做）。
+   * 超时不在此列（多半是请求太大或模型太慢，原样重发只会再等一遍）；额度、欠费类的 429 也不重试。
+   * 测试可以改 modules.AGENT_NET_RETRY_DELAYS。
+   */
+  var NET_RETRY_DELAYS = [5000, 15000, 30000];
+  var NET_FAILURE = /\b(?:429|500|502|503|504|520|521|522|523|525|526|529|530)\b|overloaded|temporarily|ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|EAI_AGAIN|ENOTFOUND|socket hang up|network|fetch failed|Failed to fetch|Load failed|tunnel|网络(?:错误|异常|中断|连接)|连接(?:中断|被重置|已断开)/i;
+  var NOT_RETRYABLE = /quota|insufficient|billing|credit balance|余额|额度|欠费/i;
+  /* 工作记录里每条消息留下的字段：发给模型的那几项，加上压缩摘要要用的批次说明。 */
+  var WORK_FIELDS = ['role', 'content', 'tool_calls', 'tool_call_id', 'reasoning_content', 'toolResult', 'toolName', 'toolStatus', 'roundSummary', 'roundTail', 'assistantProse'];
+  var WORK_UNFINISHED = '［中断］这一轮在这里中断了，没有拿到这个调用的结果（可能没有执行，也可能执行了一半）。要用到时先核对现状再决定是否重做。';
 
   function isHighSurrogate(code) { return code >= 0xD800 && code <= 0xDBFF; }
   function isLowSurrogate(code) { return code >= 0xDC00 && code <= 0xDFFF; }
@@ -165,6 +177,8 @@
       compactAt: compactAt && Math.max(MIN_COMPACT_AT, compactAt),
       reasoningEffort: effortLevel(source.reasoningEffort),
       imageMode: ['chat', 'generation'].includes(source.imageMode) ? source.imageMode : 'auto',
+      /* Claude 提示缓存断点：auto 只在确知能透传的通道上标（网关的 cacheMarkStyle），on 连中转、直连也标，off 不标。 */
+      claudeCache: ['on', 'off'].includes(source.claudeCache) ? source.claudeCache : 'auto',
       modelParameters: modules.isObject(source.modelParameters) ? modules.clone(source.modelParameters) : {}
     };
   }
@@ -177,6 +191,56 @@
       if ((builtin || /^custom(?:-name)?:.+/.test(key)) && typeof prompt === 'string' && prompt.trim()) prompts[key] = prompt.trim();
     });
     return prompts;
+  }
+
+  /* 存进工作记录、或从记录里取出来重放的一条消息：只留 WORK_FIELDS，调用列表另抄一份。 */
+  function workMessage(message) {
+    var copy = { role: message.role, content: typeof message.content === 'string' ? message.content : String(message.content == null ? '' : message.content) };
+    WORK_FIELDS.forEach(function (field) {
+      if (field === 'role' || field === 'content' || message[field] === undefined || message[field] === null || message[field] === '' || message[field] === false) return;
+      copy[field] = field === 'tool_calls' ? modules.clone(message[field]) : message[field];
+    });
+    return copy;
+  }
+
+  /*
+   * 中途停下的一段往来补成完整的样子：原生调用的每个调用后面都要有对应的 tool 消息（接口要求 tool_calls 之后紧跟全部结果，
+   * 缺了直接拒收），没拿到结果的补一条「中断」；文本协议停在调用块上的，补一条结果消息。完整的记录原样返回。
+   */
+  function sealWork(list) {
+    var output = [];
+    for (var index = 0; index < list.length; index += 1) {
+      var message = list[index];
+      output.push(message);
+      if (message.role !== 'assistant' || !Array.isArray(message.tool_calls) || !message.tool_calls.length) continue;
+      var answered = Object.create(null), at = index + 1;
+      while (at < list.length && list[at].role === 'tool') { answered[list[at].tool_call_id] = true; output.push(list[at]); at += 1; }
+      message.tool_calls.forEach(function (call) {
+        if (!call || answered[call.id]) return;
+        output.push({ role: 'tool', tool_call_id: String(call.id || ''), toolResult: true, toolName: call.function && call.function.name || '?', toolStatus: 'error', content: WORK_UNFINISHED });
+      });
+      index = at - 1;
+    }
+    var last = output[output.length - 1];
+    if (last && last.role === 'assistant' && !(Array.isArray(last.tool_calls) && last.tool_calls.length)) {
+      output.push({ role: 'user', toolResult: true, content: '（以上调用没有执行完：这一轮在这里中断了。）' });
+    }
+    return output;
+  }
+
+  function pause(ms, signal) {
+    return new Promise(function (resolve, reject) {
+      var timer = null;
+      function stop() {
+        clearTimeout(timer);
+        var error = new Error('本次任务已停止');
+        error.name = 'AbortError';
+        reject(error);
+      }
+      if (signal && signal.aborted) { stop(); return; }
+      timer = setTimeout(function () { if (signal) signal.removeEventListener('abort', stop); resolve(); }, Math.max(0, ms));
+      if (signal) signal.addEventListener('abort', stop, { once: true });
+    });
   }
 
   function normalizeSettings(input) {
@@ -333,9 +397,12 @@
 
     function threadId() { return deps.history.currentId ? deps.history.currentId() : ''; }
     function unbound() { return deps.history.isUnbound ? deps.history.isUnbound() : false; }
+    /* 工具箱的开合属于哪条对话：换了对话、刚载入页面时为空，下一轮开工时照那条对话最近的工作记录恢复（见 run）。 */
+    var setsThread = '';
     function resetThreadState() {
       permissions.resetSession();
       openSets = Object.create(null);
+      setsThread = '';
       sessionChat = JSON.stringify([kit.chatKey(), threadId()]);
     }
 
@@ -385,8 +452,11 @@
         else delete history.checkpoint;
       }
       turn.text = text;
+      /* 重新发送：这条之后的记录作废，这条自己的工作记录也作废（这一轮会重新做）。 */
+      var staleWork = [];
       if (resend) {
         var at = history.turns.indexOf(turn);
+        staleWork = history.turns.slice(at).map(function (item) { return item.id; });
         history.turns.splice(at + 1);
         turn.at = Date.now();
         history.extracted = Math.min(Number(history.extracted) || 0, at);
@@ -407,6 +477,9 @@
         }
         throw error;
       }
+      if (staleWork.length && deps.history.work && typeof deps.history.work.drop === 'function') {
+        try { await deps.history.work.drop(threadId(), staleWork); } catch (error) { /* 只是多占点空间；重新发送的一轮会覆盖这条的记录 */ }
+      }
       return turn;
     }
 
@@ -416,6 +489,9 @@
       var latest = readHistory();
       latest.turns = []; latest.extracted = 0; delete latest.checkpoint;
       if (!await writeHistory(latest)) throw new Error('清空对话失败');
+      if (deps.history.work && typeof deps.history.work.drop === 'function') {
+        try { await deps.history.work.drop(threadId(), null); } catch (error) { /* 记录删不掉只占点空间，对话已清空 */ }
+      }
       permissions.resetSession();
       openSets = Object.create(null);
       emitChange('history');
@@ -653,7 +729,11 @@
     });
 
     /* mode：'native' 原生函数调用（工具随请求声明，提示词里不放工具手册）| 'text' 文本协议（格式说明与手册都在提示词里）。 */
-    function buildSystem(persona, recalled, plot, lite, mode) {
+    /*
+     * 系统提示只放跨轮不变的东西。按这句话检索到的记忆每轮都不一样，放在系统提示里，整段对话的前缀每轮都变，
+     * 上游的提示缓存一次也接不上；所以改成随本轮的用户消息附上（recallNote / withNote），并随工作记录存下，之后原样重放。
+     */
+    function buildSystem(persona, plot, lite, mode) {
       var address = persona.address ? '称呼用户为「' + persona.address + '」。' : '称呼用户为“作家先生”或“作家小姐”（不确定时用“作家先生”），或沿用对话里已有的称呼。';
       var parts = [
         settings.assistantSystemPrompt.trim(),
@@ -701,12 +781,27 @@
         parts.push('【当前环境】\n' + environmentBrief());
       }
       if (plot) parts.push('【当前剧情】（让你了解用户的故事进行到哪了；与眼下的任务无关时不必提起）\n' + plot);
-      if (recalled && recalled.length) {
-        parts.push('【相关记忆】（自动检索到的，可能与当前话题有关）\n' + recalled.map(function (record) {
-          return '- [' + memory.TYPE_SHORT[record.type] + '] ' + record.title + '：' + record.content.replace(/\s*\n\s*/g, ' ').slice(0, 260);
-        }).join('\n'));
-      }
       return parts.join('\n\n');
+    }
+
+    /* 本轮自动检索到的记忆（已在之前各轮附过的不再重复），写成用户消息前面的一段附注。 */
+    function recallNote(records) {
+      if (!records || !records.length) return '';
+      return '【相关记忆】（系统按这句话自动检索后附上的，不是用户说的话；可能与当前话题有关）\n' + records.map(function (record) {
+        return '- [' + memory.TYPE_SHORT[record.type] + '] ' + record.title + '：' + String(record.content || '').replace(/\s*\n\s*/g, ' ').slice(0, 260);
+      }).join('\n');
+    }
+
+    /* 发给模型的用户消息：有附注时附注在前、用户原话在后。开工时与之后重放都经过这里，逐字一致。 */
+    function withNote(note, text) {
+      return note ? note + '\n\n【用户的话】\n' + text : text;
+    }
+
+    /* 重放时，被停止或出错的那一轮的回复：已经做完的步骤就在上面，这里只交代停在哪、为什么。 */
+    function interruptedNote(kind, record) {
+      var reason = record && record.end && record.end.error ? shorten(String(record.end.error), 200) : '';
+      return kind === 'aborted' ? '（这一轮被用户中途停止，没有做完；上面是停止前已经完成的步骤。）'
+        : '（这一轮没能做完' + (reason ? '：' + reason : '') + '。上面是中断前已经完成的步骤。）';
     }
 
     function estimateRequest(messages, lite, proto) {
@@ -764,7 +859,7 @@
         var text;
         try {
           text = await llm.chat(Object.assign({}, route.options, {
-            messages: request, generationId: 'reader-agent-summary', maxTokens: limit, temperature: 0, textOnly: true, imageMode: 'auto'
+            messages: request, generationId: 'reader-agent-summary', maxTokens: limit, temperature: 0, textOnly: true, imageMode: 'auto', promptCache: 'off'
           }));
         } catch (error) {
           if (error && typeof error === 'object') error.contextRequestSize = estimateRequest(request, true, {}) + limit;
@@ -917,7 +1012,9 @@
         imageOnly: profile.imageMode === 'generation' || (profile.imageMode === 'auto' && info.imageGenerationOnly),
         imageChat: profile.imageMode === 'chat' || (profile.imageMode === 'auto' && info.imageChatModel),
         options: { route: 'agent', profileKey: info.profileKey, temperature: settings.temperature, reasoningEffort: profile.reasoningEffort,
-          modelParameters: parameters, imageMode: profile.imageMode, timeoutMs: settings.timeoutSec * 1000, retries: 2, signal: signal }
+          modelParameters: parameters, imageMode: profile.imageMode, timeoutMs: settings.timeoutSec * 1000, retries: 2, signal: signal,
+          /* 主循环每一轮的前缀都与上一轮相同，值得让 Claude 缓存；摘要、子代理、自检这些一次性请求各自改成 off。 */
+          promptCache: profile.claudeCache }
       }, windowSize, origin, settings.maxTokens);
     }
 
@@ -1031,7 +1128,7 @@
           ];
           var estimated = estimateRequest(messages, true, {});
           var childOptions = { messages: messages, generationId: 'reader-agent-child-' + count, signal: childSignal,
-            maxTokens: Math.min(2048, settings.maxTokens), timeoutMs: settings.timeoutSec * 1000, retries: 0, textOnly: true };
+            maxTokens: Math.min(2048, settings.maxTokens), timeoutMs: settings.timeoutSec * 1000, retries: 0, textOnly: true, promptCache: 'off' };
           if (wanted || presetId || requestedEffort !== 'auto') {
             try {
               candidate = await llm.resolveTaskModel('delegate', { model: wanted, presetId: presetId, models: models, signal: childSignal });
@@ -1110,7 +1207,7 @@
     async function probeTools() {
       if (current) throw new Error('助手正在运行，请等它结束再测试');
       var ask1 = '请调用 ping 工具，参数 text 填 ok。除了调用之外不需要说别的。';
-      var base = Object.assign({}, (await modelRoute()).options, { maxTokens: 600, temperature: 0, timeoutMs: 90000, retries: 0, textOnly: true });
+      var base = Object.assign({}, (await modelRoute()).options, { maxTokens: 600, temperature: 0, timeoutMs: 90000, retries: 0, textOnly: true, promptCache: 'off' });
       var report = { backend: llm.getBackendSummary('agent'), native: { ok: false, detail: '' }, text: { ok: false, detail: '' }, recommend: 'none' };
       var key = backendKey();
       var support = typeof llm.toolSupport === 'function' && typeof llm.chatTools === 'function'
@@ -1218,11 +1315,33 @@
           });
           if (!saved) throw new Error('助手回复无法保存到当前对话');
           savedTurns = [userTurn, reply];
+          /* 这一轮的工作记录跟着收尾（键是上面确认过的这条用户消息）：下一轮原样重放，中断的那一轮也接得上。 */
+          job.userTurn = userTurn;
+          await saveWork(interrupted ? { interrupted: interrupted, error: result.error } : null);
           if (!interrupted && !unbound() && memory) memory.consolidate({ automatic: true }).catch(function () { /* 助手回复已保存 */ });
         } finally {
           if (kit.chatKey() === job.key && threadId() === job.thread) emit({ type: 'final', text: result.answer, images: images, videos: videos,
             runId: result.runId, changes: record ? record.changes : 0, turns: savedTurns, interrupted: interrupted || '' });
         }
+      }
+      /*
+       * 存这一轮的工作记录：用户这句之后发给模型的全部往来，加上随这句附上的附注和工具箱的开合。
+       * 每做完一批工具调用存一次（页面被关也只丢正在跑的那一批），压缩后、交接后、收尾时各存一次。依次写入，后写的盖住先写的。
+       * 开工前就出错（还没排好消息）或存不上（没有本地库、别的标签页删了对话）时什么也不做，不影响这一轮本身。
+       */
+      var workStore = null, workChain = Promise.resolve(), turnNote = '', recallIds = [], userMessage = null, messages = null, proto = null;
+      function saveWork(end) {
+        if (!workStore || typeof workStore.save !== 'function' || opts.remember === false || !job.userTurn || !userMessage || !messages) return workChain;
+        var at = messages.indexOf(userMessage);
+        var snapshot = {
+          v: 1, turn: job.userTurn.id, proto: proto ? proto.mode : 'text', note: turnNote, recall: recallIds.slice(),
+          messages: sealWork((at >= 0 ? messages.slice(at + 1) : []).map(workMessage)),
+          toolsets: Object.assign({}, openSets), at: Date.now()
+        };
+        if (end) snapshot.end = end;
+        var thread = job.thread;
+        workChain = workChain.then(function () { return workStore.save(thread, snapshot); }).catch(function () { /* 记录存不上不影响运行 */ });
+        return workChain;
       }
       try {
         if (deps.history.ready) await deps.history.ready();
@@ -1266,8 +1385,8 @@
         var persona = personaContext(opts.persona);
         var recalled = warm[1] || [];
         var plot = warm[2] || '';
-        var proto = lite ? { mode: 'text', via: '', key: '', reason: '轻聊' } : pickProtocol();
-        var messages = [{ role: 'system', content: '' }];
+        proto = lite ? { mode: 'text', via: '', key: '', reason: '轻聊' } : pickProtocol();
+        messages = [{ role: 'system', content: '' }];
         var history = readHistory();
         /* 只取这句用户消息之前的记录（它在开工时已经存进去了，作为本轮输入单独放在最后）。 */
         var mark = job.userTurn ? history.turns.findIndex(function (turn) { return turn.id === job.userTurn.id; }) : -1;
@@ -1296,19 +1415,61 @@
           if (inheritedTask && !taskRecorded) priorText += '\n【交接时的用户任务】\n' + inheritedTask;
           messages.push({ role: 'assistant', content: priorText, checkpoint: true });
         }
+        /*
+         * 此前的每一轮照当时发给模型的样子重放：用户的话（连同当时附上的记忆）、那一轮发出的工具调用与拿到的结果、最后的回复。
+         * 以前只带回复正文和用过的工具名，下一轮就得从头再读一遍（真机：做到一半断网，说「继续」后上下文从 40 多万掉到几千，
+         * 又从读角色卡开始）。前缀与上一轮的请求逐字一致，上游的提示缓存也接得上。
+         * 没有工作记录的旧对话、以及轻聊（不带工具），照旧只带正文。
+         */
+        workStore = deps.history.work && typeof deps.history.work.load === 'function' ? deps.history.work : null;
+        var works = Object.create(null);
+        if (workStore && previousTurns.length) {
+          try { works = await workStore.load(job.thread) || works; } catch (error) { works = Object.create(null); }
+          checkActive();
+        }
+        var seenRecall = Object.create(null), restoredSets = null, replayedWork = Object.create(null);
         previousTurns.forEach(function (turn, index) {
-          var text = turn.text;
-          if (turn.role === 'assistant') text = llm.visibleText(text);
+          if (turn.role === 'user') {
+            var stored = works[turn.id] || null;
+            if (stored) {
+              (Array.isArray(stored.recall) ? stored.recall : []).forEach(function (id) { seenRecall[id] = true; });
+              if (modules.isObject(stored.toolsets)) restoredSets = stored.toolsets;
+            }
+            var asked = withNote(stored && typeof stored.note === 'string' ? stored.note : '', turn.text);
+            if (asked) messages.push({ role: 'user', history: true, content: asked });
+            var done = stored && !lite ? sealWork(stored.messages.map(workMessage)) : [];
+            done.forEach(function (message) { messages.push(message); });
+            if (done.length) replayedWork[turn.id] = stored;
+            /* 用户发了话、那一轮却没留下回复（跑到一半切走了聊天、页面被关）：补一句，免得两条用户消息挨着、模型以为前一句已经办完。 */
+            var next = previousTurns[index + 1];
+            if (!next || next.role === 'user') {
+              messages.push({ role: 'assistant', history: true, content: done.length ? '（这一轮没有留下回复：做到上面这里就中断了，没有做完。）'
+                : '（这条消息之后没有留下回复，那一轮没有在这里完成。）' });
+            }
+            return;
+          }
+          var before = previousTurns[index - 1];
+          var replay = before && before.role === 'user' ? replayedWork[before.id] : null;
+          var text = replay && turn.interrupted ? interruptedNote(turn.interrupted, replay) : llm.visibleText(turn.text);
           if (turn.images && turn.images.length) text += '\n（此回复附有 ' + turn.images.length + ' 张图片）';
           if (turn.videos && turn.videos.length) text += '\n（此回复附有 ' + turn.videos.length + ' 段视频）';
-          if (text || turn.tools) messages.push({ role: turn.role, history: true, content: text + (turn.tools ? '\n（当时用过的工具：' + turn.tools.join('、') + '）' : '') });
-          /* 用户发了话、那一轮却没留下回复（跑到一半切走了聊天、页面被关）：补一句，免得两条用户消息挨着、模型以为前一句已经办完。 */
-          if (turn.role === 'user') {
-            var next = previousTurns[index + 1];
-            if (!next || next.role === 'user') messages.push({ role: 'assistant', history: true, content: '（这条消息之后没有留下回复，那一轮没有在这里完成。）' });
-          }
+          /* 重放了工作记录的，调用本身就在上面，不再另列工具名。 */
+          if (turn.tools && !replay) text += '\n（当时用过的工具：' + turn.tools.join('、') + '）';
+          if (text) messages.push({ role: 'assistant', history: true, content: text });
         });
-        var userMessage = { role: 'user', content: input, activeInput: true };
+        /* 刚载入页面、换了对话时工具箱全是关的：照最近一轮记下的开合恢复，系统提示与工具声明才和上一轮一致，重放的调用也对得上已声明的工具。 */
+        if (setsThread !== job.thread && restoredSets) {
+          Object.keys(restoredSets).forEach(function (name) { if (typeof restoredSets[name] === 'boolean') openSets[name] = restoredSets[name]; });
+        }
+        setsThread = job.thread;
+        /* 原生调用的记录重放进文本协议的一轮：改写成文本协议的样子（与运行中途退回文本协议时一样）。 */
+        if (proto.mode !== 'native' && messages.some(function (item) { return item.role === 'tool' || (Array.isArray(item.tool_calls) && item.tool_calls.length); })) {
+          messages = flattenForText(messages);
+        }
+        var freshRecall = recalled.filter(function (item) { return item && !seenRecall[item.id]; });
+        turnNote = recallNote(freshRecall);
+        recallIds = freshRecall.map(function (item) { return item.id; }).filter(Boolean);
+        userMessage = { role: 'user', content: withNote(turnNote, input), activeInput: true };
         messages.push(userMessage);
         emit({ type: 'start', persona: persona.name, recalled: recalled.length, runId: result.runId, protocol: proto.mode });
         await registry.emit('run:start', { input: input, runId: result.runId });
@@ -1373,6 +1534,8 @@
           return { attachments: references, description: String(response.text || '').replace(/data:[^\s)]+/gi, '[媒体附件]'), delivery: '已附到本次回复' };
         };
         var retryWindow = null;
+        /* 这一次断线已经等着重试了几回；请求一成功就清零（长任务中途可能断好几次，每次各有自己的重试）。 */
+        var netRetries = 0;
 
         async function prepareRequest() {
           route = firstRoute || await modelRoute(signal);
@@ -1420,14 +1583,24 @@
             var spare = route.input - fixed - echoSize - 32;
             var summary = await summarize(messages, input, Math.min(spare, Math.max(room - fixed - echoSize - 32, 3000)), route, checkActive);
             checkActive();
+            var coveredIds = [];
             if (opts.remember !== false) {
               if (settings.contextStrategy === 'handoff' && deps.history.handoff) {
                 await deps.history.handoff({ fromId: job.thread, summary: summary, input: input,
                   inputId: job.userTurn ? job.userTurn.id : '', users: storedUsers(priorUsers) });
                 job.thread = threadId();
                 resetThreadState();
-                messages[0].content = buildSystem(persona, recalled, plot, lite, proto.mode);
+                messages[0].content = buildSystem(persona, plot, lite, proto.mode);
                 emit({ type: 'handoff', summary: summary, threadId: job.thread });
+                /* 新对话里先存下用户这句（这一轮的工作记录挂在它上面）；存不上的照旧在收尾时连同回复一起写。 */
+                var handTurn = { id: turnId(), role: 'user', text: input, at: Date.now() };
+                job.userTurn = null;
+                try {
+                  if (await updateHistory(function (latest) {
+                    if (latest.threadId && latest.threadId !== job.thread) throw new Error('助手对话已切换');
+                    latest.turns.push(handTurn);
+                  })) job.userTurn = handTurn;
+                } catch (error) { /* 见开工处 */ }
               } else {
                 var saved = await updateHistory(function (latest) {
                   if (latest.threadId && latest.threadId !== job.thread) throw new Error('助手对话已切换，工作摘要没有保存');
@@ -1435,6 +1608,7 @@
                   /* 摘要盖住的是这句之前的记录；这句（开工时已存）和之后的回复留在摘要后面照原文带。没存上的才记 pendingInput。 */
                   var at = job.userTurn ? latest.turns.findIndex(function (turn) { return turn.id === job.userTurn.id; }) : -1;
                   var through = at >= 0 ? at - 1 : latest.turns.length - 1;
+                  coveredIds = latest.turns.slice(0, through + 1).map(function (turn) { return turn.id; });
                   latest.checkpoint = { text: summary, throughId: through >= 0 ? latest.turns[through].id : '' };
                   if (at < 0) latest.checkpoint.pendingInput = input;
                   if (prior && (prior.seed || prior.task)) latest.checkpoint.seed = prior.seed || prior.text;
@@ -1448,6 +1622,11 @@
             echoMessage = nextEcho; echoSource = priorUsers; echoMark = echoKey;
             messages = resumedMessages(messages[0], summary, userMessage, tail, nextEcho);
             used = estimateRequest(messages, lite, proto);
+            /* 摘要盖住了此前各轮和这一轮已做的事：被盖住那几轮的工作记录删掉，这一轮的记录从摘要之后重新记（交接时旧对话原样留着）。 */
+            if (opts.remember !== false && workStore) {
+              if (coveredIds.length && typeof workStore.drop === 'function') { try { await workStore.drop(job.thread, coveredIds); } catch (error) { /* 只是多占点空间 */ } }
+              saveWork();
+            }
           }
           if (!route.imageOnly && used > route.input) {
             // 单条用户输入仍可使用剩余输出额度；不截断用户输入和系统指令。
@@ -1469,7 +1648,7 @@
 
         for (;;) {
           checkActive();
-          messages[0].content = buildSystem(persona, recalled, plot, lite, proto.mode);
+          messages[0].content = buildSystem(persona, plot, lite, proto.mode);
           var turn;
           var asking = false;
           try {
@@ -1487,6 +1666,7 @@
               break;
             }
             turn = await ask(proto, messages, forced, route.options);
+            netRetries = 0;
           }
           catch (error) {
             checkActive();
@@ -1501,6 +1681,20 @@
               if (smaller >= route.window) throw error;
               if (reported) observedWindows.set(route.key, { size: smaller, expires: Date.now() + 300000 });
               retryWindow = { key: route.key, size: smaller, origin: reported ? 'provider' : 'fallback' };
+              continue;
+            }
+            /*
+             * 连接类故障：网关的快速重试也没接上（断网、代理掉线、上游 5xx / 过载 / 限流）。先不换协议，等一会儿原样再发，
+             * 一次比一次等得久；都不行才往下走（自动模式下照旧试一次文本协议，再不行就结束这一轮）。
+             * 已经做完的每一批调用都存进了工作记录，结束了也能在下一轮说「继续」接着做。
+             */
+            var delays = Array.isArray(modules.AGENT_NET_RETRY_DELAYS) ? modules.AGENT_NET_RETRY_DELAYS : NET_RETRY_DELAYS;
+            if (asking && !(error && error.code === 'no_native_tools') && NET_FAILURE.test(detail) && !NOT_RETRYABLE.test(detail) && netRetries < delays.length) {
+              var wait = Math.max(0, Number(delays[netRetries]) || 0);
+              netRetries += 1;
+              emit({ type: 'retry', attempt: netRetries, limit: delays.length, delayMs: wait, reason: shorten(detail.replace(/\s+/g, ' '), 160) });
+              await pause(wait, signal);
+              checkActive();
               continue;
             }
             /* 自动模式下，原生调用这条路走不通（接口不认 tools，或带着调用记录的请求被拒）就改走文本协议接着做。 */
@@ -1644,6 +1838,8 @@
             /* 原生调用下，附带的说明并进最后一条工具结果里：assistant 的调用后面必须紧跟对应的 tool 消息。 */
             if (tail && lastTool) lastTool.content += '\n\n' + tail;
           } else messages.push({ role: 'user', content: (feedback.length ? feedback.join('\n') + '\n' : '') + tail, toolResult: true });
+          /* 这一批调用连同结果落盘：之后断网、出错、被停、页面被关，下一轮都能从这里接着做。 */
+          saveWork();
         }
         if (stallNote) {
           answer += '\n\n（提示：模型接连两次只说要做、却没有发出工具调用，所以这次什么都没执行。可以到「设置 → 工具调用」里点「测试工具调用」，看看这个模型与接口支持哪种调用方式。）';

@@ -1250,7 +1250,7 @@
       applyBackendParameters(body, request, true);
       if (request.jsonSchema) body.json_schema = modules.clone(request.jsonSchema);
       fitSchemas(body, request.schemaFit);
-      return sendBackendBody(ctx, fetcher, body, request, '独立 API');
+      return sendCacheMarked(body, request, function (sent) { return sendBackendBody(ctx, fetcher, sent, request, '独立 API'); });
     }
 
     /*
@@ -1321,6 +1321,135 @@
       if ([400, 404, 405, 415, 422, 501].indexOf(status) < 0) return false;
       var detail = String(error && error.message || error || '');
       return /\bstream(?:ing)?\b/i.test(detail) && !NOT_UNSUPPORTED_DETAIL.test(detail);
+    }
+
+    /*
+     * ---------- Claude 提示缓存断点 ----------
+     * Claude 不会自己缓存，要在请求里用 cache_control 标出「到这里为止可以缓存」（最多 4 处）。前缀每轮都相同的多轮请求
+     * （夜梦助手的工具循环）才值得标：调用方带 request.promptCache（'auto' | 'on' | 'off'）。一次性的请求不标——
+     * 写缓存比普通输入贵 25%，读不回来就是白付。2026-12-01 对照 SillyTavern 1.19.1 与 TauriTavern main 的源码：
+     *
+     * - 酒馆原生 claude 来源：把 OpenAI 形状的消息转成 Claude 的块时，文本块是重建的（上面的 cache_control 会丢），
+     *   别的类型的块原样保留。所以断点打在 tool_result 块上：最后一段连续的工具结果改写成一条 user 消息、每个结果一块
+     *   tool_result（酒馆自己转出来也是这个样子），最后一块带断点。工具循环里这就是请求的末尾。TauriTavern 的转换同样原样保留这种块。
+     * - OpenRouter 上的 Claude、以及用户在模型参数里设了「开」的 OpenAI 兼容中转 / 直连：消息原样转发，
+     *   cache_control 写在 content 块上：系统提示一处、最后一条消息一处。
+     * - 酒馆 config.yaml 的 claude.enableSystemPromptCache / cachingAtDepth 另会加断点（工具一处，系统提示一处，按深度两处）。
+     *   cachingAtDepth 为 0 时它按深度打的位置正好落在我们这一处上，不会叠加；万一合计超过 4 处被上游拒收，下面会去掉我们的断点重发一次。
+     * - TauriTavern 有自己的「Claude 提示词缓存」（TauriTavern 设置里，默认关）：开着时请求里只要没有 cache_control，
+     *   它就自己打（系统提示、历史开头、与上一次请求的公共前缀、末尾），比这里打得细；一见到 cache_control 就整个让开。
+     *   所以自动模式下，它开着就交给它，没开才由我们来打。
+     * 带断点的请求被上游拒收时，去掉断点重发一次（见 sendCacheMarked）。酒馆把上游的报错藏起来了：原生 claude 来源一律回
+     * 不带原因的 500（{ error: true }），OpenRouter、自定义来源只剩状态文字（Bad Request）。所以只要是服务端拒收（不是超时、
+     * 断网、过载），就不带断点再试；这样成了两次、或者报错里直接点了 cache_control，这个连接本次会话就不再标。
+     */
+    var CACHE_MARK = { type: 'ephemeral' };
+    var CACHE_REJECTED = /cache[_ ]?control|prompt[_ ]?cach/i;
+    var noCacheMarks = Object.create(null), cacheStrikes = Object.create(null);
+    var tauriCache = { at: 0, on: false, pending: null };
+
+    function looksClaude(model) {
+      return /(?:^|[\/:])claude[-_.]/i.test(String(model || ''));
+    }
+
+    /* TauriTavern 的「Claude 提示词缓存」开着没有：读它自己的设置（与它的设置页同一个命令），一分钟内不重读；读不到当作没开。 */
+    function tauriPromptCacheOn() {
+      if (Date.now() - tauriCache.at < 60000) return Promise.resolve(tauriCache.on);
+      if (tauriCache.pending) return tauriCache.pending;
+      var abi = env.host && env.host.__TAURITAVERN__;
+      tauriCache.pending = Promise.resolve().then(function () { return abi.invoke.safeInvoke('get_tauritavern_settings'); })
+        .then(function (settings) {
+          var ttl = settings && settings.models && settings.models.claude && settings.models.claude.prompt_cache_ttl;
+          return ttl === '5m' || ttl === '1h';
+        }, function () { return false; })
+        .then(function (on) {
+          tauriCache = { at: Date.now(), on: on, pending: null };
+          return on;
+        });
+      return tauriCache.pending;
+    }
+
+    /* 这次请求怎么标：'blocks'（claude 原生来源，标在 tool_result 块上）、'parts'（OpenAI 形状的 content 块）或 ''（不标）。 */
+    async function cacheMarkStyle(body, request, direct) {
+      var mode = request.promptCache;
+      if (mode !== 'auto' && mode !== 'on') return '';
+      var source = direct ? 'direct' : String(body.chat_completion_source || 'openai');
+      var format = source === 'custom' ? String(body.custom_api_format || '').trim().toLowerCase() : '';
+      /* 自定义端点按 Claude Messages 格式发（TauriTavern）：与原生来源一样转换；端点支不支持缓存不知道，只在设了「开」时标。 */
+      var style = source === 'claude' || (mode === 'on' && format === 'claude_messages') ? 'blocks'
+        : source === 'openrouter' && (mode === 'on' || looksClaude(body.model)) ? 'parts'
+          : mode === 'on' && ['direct', 'custom', 'openai'].indexOf(source) >= 0 && (!format || format === 'openai_compat') ? 'parts'
+            : '';
+      if (!style || mode !== 'auto' || (source !== 'claude' && source !== 'openrouter') || !isTauriHost()) return style;
+      return await tauriPromptCacheOn() ? '' : style;
+    }
+
+    function markedText(message) {
+      var text = typeof message.content === 'string' ? message.content : contentText(message.content);
+      return text ? Object.assign({}, message, { content: [{ type: 'text', text: text, cache_control: Object.assign({}, CACHE_MARK) }] }) : null;
+    }
+
+    /* 返回加了断点的新消息列表（原列表不动，被拒时拿它重发）；没有能标的地方返回 null。 */
+    function cacheMarkedMessages(messages, style) {
+      if (!Array.isArray(messages) || !messages.length) return null;
+      if (style === 'blocks') {
+        var end = -1;
+        for (var i = messages.length - 1; i >= 0; i -= 1) {
+          if (messages[i] && messages[i].role === 'tool') { end = i; break; }
+        }
+        if (end < 0) return null;
+        var start = end;
+        while (start > 0 && messages[start - 1] && messages[start - 1].role === 'tool') start -= 1;
+        var blocks = messages.slice(start, end + 1).map(function (message) {
+          return { type: 'tool_result', tool_use_id: String(message.tool_call_id || ''), content: typeof message.content === 'string' ? message.content : contentText(message.content) };
+        });
+        blocks[blocks.length - 1].cache_control = Object.assign({}, CACHE_MARK);
+        return messages.slice(0, start).concat([{ role: 'user', content: blocks }], messages.slice(end + 1));
+      }
+      var out = messages.slice(), marks = 0;
+      var system = out.findIndex(function (message) { return message && message.role === 'system'; });
+      var head = system >= 0 ? markedText(out[system]) : null;
+      if (head) { out[system] = head; marks += 1; }
+      for (var at = out.length - 1; at > system; at -= 1) {
+        var message = out[at];
+        if (!message || (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length)) continue;
+        var tail = markedText(message);
+        if (tail) { out[at] = tail; marks += 1; }
+        break;
+      }
+      return marks ? out : null;
+    }
+
+    /* 可能是断点惹的拒收：服务端回了错（含酒馆不带原因的 500 和只剩状态文字的报错），又不是超时、断网、限流、过载。 */
+    function cacheMarkSuspect(error) {
+      if (!error || error.name === 'AbortError' || error.name === 'TimeoutError' || error.partialText) return false;
+      if (['no_native_tools', 'provider_stop', 'model_changed', 'insufficient_quota', 'timeout', 'stream_error'].indexOf(error.code) >= 0) return false;
+      var detail = String(error.message || '');
+      if (CACHE_REJECTED.test(detail)) return true;
+      var status = Number(error.status) || 0;
+      if ([408, 429, 502, 503, 504, 520, 522, 524, 529].indexOf(status) >= 0) return false;
+      if (/timeout|timed out|超时|network|fetch failed|Failed to fetch|Load failed|ECONN|socket hang up|overloaded|temporarily|Too Many Requests|Service Unavailable|Bad Gateway|Gateway Time-?out|未返回可用文本/i.test(detail)) return false;
+      return status === 400 || status === 422 || status === 500 || /Bad Request|Unprocessable|invalid/i.test(detail);
+    }
+
+    /* 带着断点发出去：send(body) 发一次。url 只有直连时才给。被拒收时不带断点重发一次（见上面的说明）。 */
+    async function sendCacheMarked(body, request, send, url) {
+      var style = await cacheMarkStyle(body, request, !!url);
+      var key = style ? streamKey(body, url || '') + '|' + style : '';
+      var messages = style && !noCacheMarks[key] ? cacheMarkedMessages(body.messages, style) : null;
+      if (!messages) return send(body);
+      var result;
+      try {
+        result = await send(Object.assign({}, body, { messages: messages }));
+      } catch (error) {
+        if (!cacheMarkSuspect(error)) throw error;
+        var plain = await send(body);
+        cacheStrikes[key] = (cacheStrikes[key] || 0) + 1;
+        if (CACHE_REJECTED.test(String(error.message || '')) || cacheStrikes[key] >= 2) noCacheMarks[key] = true;
+        return plain;
+      }
+      cacheStrikes[key] = 0;
+      return result;
     }
 
     async function sendBackendBody(ctx, fetcher, body, request, label) {
@@ -1396,20 +1525,22 @@
       fitSchemas(body, request.schemaFit, { model: body.model });
       var collector = request.streamCollector && !noStream[streamKey(body, url)] ? request.streamCollector : null;
       body.stream = !!collector;
-      var response = await fetcher(url, { method: 'POST', headers: headers, body: JSON.stringify(body), signal: request.signal });
-      if (!response.ok) {
-        var detail = await readFailure(response);
-        var failure = Object.assign(new Error('独立 API 返回 HTTP ' + response.status + '：' + detail), { status: response.status });
-        /* 上游不接受 stream 参数：记下这条连接，立刻按非流式重发一次（不算重试）。 */
-        if (collector && streamRejected(failure)) {
-          noStream[streamKey(body, url)] = true;
-          return directRequest(api, messages, Object.assign({}, request, { streamCollector: null }));
+      return sendCacheMarked(body, request, async function (sent) {
+        var response = await fetcher(url, { method: 'POST', headers: headers, body: JSON.stringify(sent), signal: request.signal });
+        if (!response.ok) {
+          var detail = await readFailure(response);
+          var failure = Object.assign(new Error('独立 API 返回 HTTP ' + response.status + '：' + detail), { status: response.status });
+          /* 上游不接受 stream 参数：记下这条连接，立刻按非流式重发一次（不算重试）。 */
+          if (collector && streamRejected(failure)) {
+            noStream[streamKey(body, url)] = true;
+            return directRequest(api, messages, Object.assign({}, request, { streamCollector: null }));
+          }
+          if (sent.tools && looksUnsupported(response.status, detail)) throw unsupportedError('这个接口不接受原生函数调用（HTTP ' + response.status + '：' + detail + '）');
+          throw failure;
         }
-        if (body.tools && looksUnsupported(response.status, detail)) throw unsupportedError('这个接口不接受原生函数调用（HTTP ' + response.status + '：' + detail + '）');
-        throw failure;
-      }
-      if (collector) return readStream(response, collector);
-      return body.tools ? JSON.parse(await response.text()) : response.json();
+        if (collector) return readStream(response, collector);
+        return sent.tools ? JSON.parse(await response.text()) : response.json();
+      }, url);
     }
 
     /* 优先用宿主构建连接参数并单独发送。旧版宿主沿用其生成接口，只在自己的请求中声明工具。 */
@@ -1464,7 +1595,7 @@
         if (!isolated && ctx.eventSource && ctx.eventSource.emit) await ctx.eventSource.emit(eventName, body);
         body.stream = false;
         fitSchemas(body, request.schemaFit);
-        var completion = await sendBackendBody(ctx, fetcher, body, request, '酒馆主 API');
+        var completion = await sendCacheMarked(body, request, function (sent) { return sendBackendBody(ctx, fetcher, sent, request, '酒馆主 API'); });
         var choice = completion && completion.choices && completion.choices[0];
         var stopReason = completion && completion.stop_reason || choice && choice.finish_reason;
         if (['refusal', 'content_filter', 'max_tokens', 'length', 'model_context_window_exceeded'].indexOf(stopReason) !== -1) {

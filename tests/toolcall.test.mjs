@@ -485,9 +485,12 @@ test('停止、出错的一轮也保留用户原话和已执行的操作，下�
   assert.ok(text.includes(spec));
   assert.ok(text.includes('记得核心能力方案 A'));
   assert.match(text, /中途停止/);
-  assert.match(text, /read wb:\/设定集\/王都：完成/);
   assert.match(text, /上游暂时拒绝了请求/);
-  same(wire.slice(1).map((message) => message.role), ['user', 'assistant', 'user', 'assistant', 'user']);
+  /* 被停的那一轮做过的调用和拿到的结果原样重放（以前只剩一行「read …：完成」，下一轮得重读）。 */
+  same(wire.slice(1).map((message) => message.role), ['user', 'assistant', 'tool', 'assistant', 'user', 'assistant', 'user']);
+  same(wire[2].tool_calls.map((call) => [call.id, call.function.name, JSON.parse(call.function.arguments).path]), [['call_read', 'read', 'wb:/设定集/王都']]);
+  assert.equal(wire[3].tool_call_id, 'call_read');
+  assert.match(wire[3].content, /王都位于北方/);
   same(agent.getHistory().map((turn) => [turn.role, turn.interrupted || '']),
     [['user', ''], ['assistant', 'aborted'], ['user', ''], ['assistant', 'error'], ['user', ''], ['assistant', '']]);
   same(log.events.filter((event) => event.type === 'final').map((event) => event.interrupted), ['aborted', 'error', '']);
@@ -628,6 +631,197 @@ test('贴错要求→停止→改好「发送」：被停的一轮删掉，模�
   assert.doesNotMatch(JSON.stringify(wire), /九万|中途停止/);
   same(agent.getHistory().map((turn) => [turn.id === user.id, turn.role, turn.text]), [[true, 'user', right], [false, 'assistant', '王都位于北方，人口十万。']]);
   same(log.events.filter((event) => event.type === 'final').map((event) => [event.interrupted, event.turns[0].id]), [['aborted', user.id], ['', user.id]]);
+});
+
+test('断点续接：每轮的工具调用与结果都存下来、下一轮原样重放；做到一半断了说「继续」，请求前缀与断开前逐字一致', async () => {
+  const { agent, run, log } = makeHost({ backend: (body, turn) => {
+    if (turn === 1) return reply({ tool_calls: [nativeCall('read', { path: 'wb:/设定集/王都' }, 'call_a1')] });
+    if (turn === 2) return reply({ content: '王都人口十万。' });
+    if (turn === 3) return reply({ tool_calls: [nativeCall('read', { path: 'wb:/设定集/王都', offset: 3, limit: 1 }, 'call_b1')] });
+    if (turn === 4) return { status: 403, body: { error: { message: '代理断开了连接' } } };
+    return reply({ content: '守卫队长是雷恩，核对完了。' });
+  } });
+  agent.saveSettings({ toolProtocol: 'native' });
+  assert.equal((await run('王都有多少人？')).error, '');
+  assert.match((await run('再查守卫队长是谁')).error, /代理断开/);
+  assert.equal((await run('继续')).error, '');
+  const bodies = log.backend.map((entry) => entry.body);
+  assert.equal(bodies.length, 5);
+  /* 系统提示每一次都逐字相同；后一轮开工时，上一轮最后那次请求整段原样在前面（上游的前缀缓存接得上）。 */
+  assert.equal(new Set(bodies.map((body) => body.messages[0].content)).size, 1);
+  same(bodies[2].messages.slice(0, bodies[1].messages.length), bodies[1].messages);
+  same(bodies[2].messages.slice(bodies[1].messages.length).map((message) => [message.role, message.content]),
+    [['assistant', '王都人口十万。'], ['user', '再查守卫队长是谁']]);
+  same(bodies[4].messages.slice(0, bodies[3].messages.length), bodies[3].messages);
+  same(bodies[4].tools, bodies[3].tools);
+  const resumed = bodies[4].messages.slice(bodies[3].messages.length);
+  same(resumed.map((message) => message.role), ['assistant', 'user']);
+  assert.match(resumed[0].content, /没能做完.*代理断开/);
+  assert.equal(resumed[1].content, '继续');
+  /* 断开前读到的那一段就在请求里，不必重读；上下文接着涨，不会掉回几千。 */
+  const lastRead = bodies[4].messages.find((message) => message.role === 'tool' && message.tool_call_id === 'call_b1');
+  assert.match(lastRead.content, /守卫队长是雷恩/);
+  const context = log.events.filter((event) => event.type === 'context');
+  assert.ok(context.at(-1).used > context.at(-2).used);
+});
+
+test('停在一批调用中间：没拿到结果的调用补一条「中断」结果，下一轮的往来仍然完整', async () => {
+  const { agent, run, log, worldbooks } = makeHost({ backend: (body, turn) => turn === 1
+    ? reply({ tool_calls: [nativeCall('read', { path: 'wb:/设定集/王都' }, 'call_r1'),
+      nativeCall('write', { path: 'wb:/设定集/王都', content: '王都位于北方。\n人口九万。' }, 'call_w1')] })
+    : reply({ content: '人口还是十万，要改的话我再动手。' }) });
+  agent.saveSettings({ toolProtocol: 'native' });
+  const stopped = await run('核对后把王都人口改成九万', { confirm: async () => { agent.stop(); return 'allow'; } });
+  assert.equal(stopped.aborted, true);
+  assert.match(worldbooks.设定集[0].content, /人口十万/);
+  assert.equal((await run('继续')).error, '');
+  const wire = log.backend.at(-1).body.messages;
+  same(wire.slice(1).map((message) => message.role), ['user', 'assistant', 'tool', 'tool', 'assistant', 'user']);
+  same(wire.filter((message) => message.role === 'tool').map((message) => message.tool_call_id), ['call_r1', 'call_w1']);
+  assert.match(wire[3].content, /王都位于北方/);
+  assert.match(wire[4].content, /中断/);
+  assert.match(wire[5].content, /中途停止/);
+});
+
+test('换了对话再回来（或刷新页面）：工具箱的开合照最近一轮的记录恢复，系统提示与工具声明和之前一致', async () => {
+  const { agent, run, log } = makeHost({ backend: (body, turn) => turn === 1
+    ? reply({ tool_calls: [nativeCall('toolbox', { name: 'tavern' }, 'call_t1')] }) : reply({ content: '好了。' }) });
+  agent.saveSettings({ toolProtocol: 'native' });
+  assert.equal((await run('打开酒馆工具箱')).error, '');
+  const opened = log.backend[1].body;
+  assert.ok(opened.tools.some((item) => item.function.name === 'tavern_api_list'));
+  agent.resetThreadState();
+  assert.equal((await run('还在吗')).error, '');
+  const after = log.backend[2].body;
+  same(after.tools, opened.tools);
+  same(after.messages.slice(0, opened.messages.length), opened.messages);
+});
+
+test('断网：网关的快速重试也没接上时等一会儿原样再发，不换协议，接上后照常收尾', async () => {
+  const { run, log, host } = makeHost({ backend: (body, turn) => {
+    if (turn === 1) throw new TypeError('Load failed');
+    return reply({ content: '连上了。' });
+  } });
+  host.__ReaderIIModules.AGENT_NET_RETRY_DELAYS = [1, 1, 1];
+  const result = await run('在吗');
+  assert.equal(result.error, '');
+  assert.equal(result.answer, '连上了。');
+  same(log.events.filter((event) => event.type === 'retry').map((event) => [event.attempt, event.limit]), [[1, 3]]);
+  assert.equal(log.events.filter((event) => event.type === 'protocol').length, 0);
+  assert.ok(log.backend.every((entry) => Array.isArray(entry.body.tools)));
+  same(log.backend[1].body.messages, log.backend[0].body.messages);
+});
+
+test('自动召回的记忆随这句话附上、不进系统提示；附过的下一轮不重复，系统提示两轮逐字一致', async () => {
+  const { agent, run, log, host } = makeHost({ backend: () => reply({ content: '记得。' }) });
+  const memory = host.ReaderII.memory;
+  const base = memory.getSettings();
+  memory.getSettings = () => ({ ...base, enabled: true });
+  memory.consolidate = async () => ({});
+  const records = [{ id: 'm1', type: 'fact', title: '王都人口', content: '十万' }, { id: 'm2', type: 'bond', title: '称呼', content: '叫我作家先生' }];
+  let found = [records[0]];
+  memory.search = async () => found;
+  agent.saveSettings({ recall: true });
+  assert.equal((await run('王都多少人')).error, '');
+  found = records;
+  assert.equal((await run('还记得怎么称呼我吗')).error, '');
+  const [first, second] = log.backend.filter((entry) => Array.isArray(entry.body.tools)).map((entry) => entry.body.messages);
+  assert.equal(first[0].content, second[0].content);
+  assert.doesNotMatch(first[0].content, /相关记忆/);
+  assert.match(first.at(-1).content, /^【相关记忆】[\s\S]*王都人口：十万[\s\S]*\n\n【用户的话】\n王都多少人$/);
+  same(second.slice(0, first.length), first);
+  assert.doesNotMatch(second.at(-1).content, /王都人口/);
+  assert.match(second.at(-1).content, /称呼：叫我作家先生[\s\S]*【用户的话】\n还记得怎么称呼我吗$/);
+});
+
+/* 请求里有几处 Claude 缓存断点。 */
+const marks = (body) => JSON.stringify(body.messages).split('"cache_control"').length - 1;
+
+test('Claude 提示缓存：酒馆原生 claude 来源把断点标在最后一段工具结果上（并成一条 tool_result 消息），关掉就不标', async () => {
+  const { agent, run, log } = makeHost({ preset: { ...PRESET, source: 'claude', model: 'claude-opus-5-5' }, backend: (body, turn) => {
+    if (turn === 1) return reply({ tool_calls: [nativeCall('read', { path: 'wb:/设定集/王都' }, 'call_r1'), nativeCall('grep', { path: 'wb:/设定集', pattern: '雷恩' }, 'call_g1')] });
+    if (turn === 2) return reply({ tool_calls: [nativeCall('read', { path: 'wb:/设定集/王都', offset: 3, limit: 1 }, 'call_r2')] });
+    return reply({ content: '守卫队长是雷恩。' });
+  } });
+  agent.saveSettings({ toolProtocol: 'native' });
+  assert.equal(agent.getModelSettings().claudeCache, 'auto');
+  assert.equal((await run('查王都的守卫队长')).error, '');
+  const [first, second, third] = log.backend.map((entry) => entry.body);
+  /* 第一次请求里还没有工具结果：酒馆会重建文本块、丢掉上面的断点，所以不标。 */
+  assert.equal(marks(first), 0);
+  /* 同一批的两条结果并成一条 user 消息、两块 tool_result（酒馆自己转出来也是这样），最后一块带断点。 */
+  const batch = second.messages.at(-1);
+  assert.equal(batch.role, 'user');
+  same(batch.content.map((block) => [block.type, block.tool_use_id, !!block.cache_control]), [['tool_result', 'call_r1', false], ['tool_result', 'call_g1', true]]);
+  assert.match(batch.content[0].content, /王都位于北方/);
+  assert.equal(marks(second), 1);
+  /* 下一次请求：断点挪到最新那一段，前一段照常是 tool 消息；系统提示一字未动。 */
+  same(third.messages.filter((message) => message.role === 'tool').map((message) => message.tool_call_id), ['call_r1', 'call_g1']);
+  same(third.messages.at(-1).content.map((block) => [block.tool_use_id, !!block.cache_control]), [['call_r2', true]]);
+  assert.equal(marks(third), 1);
+  assert.equal(typeof third.messages[0].content, 'string');
+  agent.saveModelSettings({ claudeCache: 'off' });
+  assert.equal((await run('继续')).error, '');
+  assert.equal(marks(log.backend.at(-1).body), 0);
+});
+
+test('Claude 提示缓存：OpenRouter 的 Claude 在系统提示和最后一条消息上各标一处，子代理这种一次性请求不标；自定义中转默认不标、设「开启」才标', async () => {
+  const { agent, run, log } = makeHost({ preset: { ...PRESET, source: 'openrouter', model: 'anthropic/claude-sonnet-5' }, backend: (body, turn) => {
+    if (!body.tools) return reply({ content: '子代理的结论。' });
+    if (turn === 1) return reply({ tool_calls: [nativeCall('delegate_task', { task: '改写开场白' }, 'call_d1')] });
+    return reply({ content: '改好了。' });
+  } });
+  agent.saveSettings({ toolProtocol: 'native' });
+  assert.equal((await run('改写开场白')).error, '');
+  const main = log.backend.filter((entry) => entry.body.tools).map((entry) => entry.body);
+  const child = log.backend.filter((entry) => !entry.body.tools).map((entry) => entry.body);
+  same([main.map(marks), child.map(marks)], [[2, 2], [0]]);
+  same(main[1].messages[0].content.map((part) => [part.type, !!part.cache_control]), [['text', true]]);
+  const last = main[1].messages.at(-1);
+  same([last.role, last.tool_call_id, last.content.map((part) => !!part.cache_control)], ['tool', 'call_d1', [true]]);
+  assert.match(last.content[0].text, /子代理的结论/);
+  const relay = makeHost({ preset: { ...PRESET, source: 'custom', model: 'claude-opus-5-5' }, backend: () => reply({ content: '好。' }) });
+  assert.equal((await relay.run('你好')).error, '');
+  assert.equal(marks(relay.log.backend[0].body), 0);
+  relay.agent.saveModelSettings({ claudeCache: 'on' });
+  assert.equal((await relay.run('再来')).error, '');
+  assert.equal(marks(relay.log.backend[1].body), 2);
+});
+
+test('Claude 提示缓存：被拒收（酒馆把原因藏成不带说明的 500）时不带断点重发，同一连接两次都这样就不再标', async () => {
+  const { agent, run, log } = makeHost({ preset: { ...PRESET, source: 'claude', model: 'claude-opus-5-5' }, backend: (body) => {
+    if (marks(body)) return { status: 500, body: { error: true } };
+    const done = body.messages.some((message) => message.role === 'tool');
+    return done ? reply({ content: '读完了。' }) : reply({ tool_calls: [nativeCall('read', { path: 'wb:/设定集/王都' }, 'call_x' + log.backend.length)] });
+  } });
+  agent.saveSettings({ toolProtocol: 'native' });
+  assert.equal((await run('读王都')).error, '');
+  assert.equal((await run('再读一遍')).error, '');
+  assert.equal((await run('还在吗')).error, '');
+  /* 第一轮：先不带（还没有工具结果）→ 带了被拒 → 不带重发；第二轮开头带了又被拒 → 不带重发，记下；之后都不带。 */
+  same(log.backend.map((entry) => marks(entry.body)), [0, 1, 0, 1, 0, 0]);
+  assert.equal(log.events.filter((event) => event.type === 'retry').length, 0);
+});
+
+test('Claude 提示缓存：TauriTavern 开着它自己的「Claude 提示词缓存」时让给它，没开时由助手标', async () => {
+  const tools = [{ type: 'function', function: { name: 'read', description: '读文件', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } }];
+  const conversation = [{ role: 'system', content: '规矩' }, { role: 'user', content: '读王都' },
+    { role: 'assistant', content: '', tool_calls: [nativeCall('read', { path: 'wb:/设定集/王都' }, 'call_t1')] },
+    { role: 'tool', tool_call_id: 'call_t1', content: '王都位于北方。' }];
+  for (const [ttl, expected] of [['5m', 0], ['1h', 0], ['off', 1]]) {
+    const sent = [], asked = [];
+    const { llm } = makeHost({ preset: { ...PRESET, source: 'claude', model: 'claude-opus-5-5' }, beforeRun(host) {
+      host.__TAURITAVERN__ = { invoke: { safeInvoke: async (command, args) => {
+        asked.push(command);
+        if (command === 'get_tauritavern_settings') return { models: { claude: { prompt_cache_ttl: ttl } } };
+        if (command === 'generate_chat_completion') { sent.push(clone(args.dto)); return reply({ content: '好。' }); }
+        throw new Error('没有这个命令：' + command);
+      } } };
+    } });
+    await llm.chatTools({ route: 'agent', messages: conversation, tools, promptCache: 'auto' });
+    await llm.chatTools({ route: 'agent', messages: conversation, tools, promptCache: 'auto' });
+    same([sent.map(marks), asked.filter((command) => command === 'get_tauritavern_settings').length], [[expected, expected], 1]);
+  }
 });
 
 test('跑到一半切走聊天：原对话里仍留着用户这句，回来后模型知道那一轮没有完成', async () => {

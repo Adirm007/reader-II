@@ -23,6 +23,25 @@ function setup() {
   return { ctx, reopen, history: reopen() };
 }
 
+test('工作记录按对话分开存取，可按轮删除，删除对话时一起删掉', async () => {
+  const { history } = setup();
+  await history.ready();
+  const first = history.currentId();
+  assert.equal(await history.work.save(first, { turn: 'u1', messages: [{ role: 'tool', tool_call_id: 'c1', content: '结果' }] }), true);
+  await history.work.save(first, { turn: 'u2', messages: [] });
+  assert.equal(await history.work.save(first, { messages: [] }), false);
+  const second = await history.create();
+  await history.work.save(second, { turn: 'u9', messages: [] });
+  const loaded = await history.work.load(first);
+  assert.deepEqual(Object.keys(loaded).sort(), ['u1', 'u2']);
+  assert.equal(loaded.u1.messages[0].content, '结果');
+  await history.work.drop(first, ['u2']);
+  assert.deepEqual(Object.keys(await history.work.load(first)), ['u1']);
+  await history.remove(first);
+  assert.deepEqual(Object.keys(await history.work.load(first)), []);
+  assert.deepEqual(Object.keys(await history.work.load(second)), ['u9']);
+});
+
 test('多对话保留历史、图片与归属，切换卡和账号均隔离，欢迎页单独保存', async () => {
   const { ctx, history, reopen } = setup();
   await history.ready();

@@ -440,6 +440,10 @@
       if (!overlay || (running && runningChat !== kit.chatKey())) return;
       if (event.type === 'context') { contextUsage = event; refreshFoot(); return; }
       if (event.type === 'summarizing') { showIndicator(event.strategy === 'handoff' ? '正在整理交接摘要' : '正在压缩上下文'); return; }
+      if (event.type === 'retry') {
+        showIndicator('连接中断，' + Math.max(1, Math.round((Number(event.delayMs) || 0) / 1000)) + ' 秒后重试（第 ' + event.attempt + '/' + event.limit + ' 次）');
+        return;
+      }
       if (event.type === 'compact') { notice('compact', '已压缩上下文，正在继续当前任务。'); return; }
       if (event.type === 'handoff') {
         renderHistory();
@@ -999,6 +1003,8 @@
         + '<p class="ra-note wide">上下文估算到这么多 tokens 就压缩或交接，方式在「生成参数」的「上下文接近上限」里选。0 表示接近窗口上限时才做；不少模型离上限还远就开始变迟钝，可以按体感调低。</p>'
         + '<label for="ra-effort">思考档位</label><select id="ra-effort" data-s="model.reasoningEffort">' + modelUi.effortOptions(profile.reasoningEffort) + '</select>'
         + '<label for="ra-image-mode">图片接口</label><select id="ra-image-mode" data-s="model.imageMode">' + option('auto', '自动识别', profile.imageMode) + option('chat', '多模态对话', profile.imageMode) + option('generation', '独立 API 图像生成接口', profile.imageMode) + '</select>'
+        + '<label for="ra-claude-cache">Claude 提示缓存</label><select id="ra-claude-cache" data-s="model.claudeCache">' + option('auto', '自动', profile.claudeCache) + option('on', '开启', profile.claudeCache) + option('off', '关闭', profile.claudeCache) + '</select>'
+        + '<p class="ra-note wide">只对 Claude 起作用：在请求里标出可缓存的位置，后续各轮重复的部分按缓存价计费。「自动」在酒馆的 Claude 原生来源和 OpenRouter 的 Claude 上自动标；TauriTavern 里开了它自己的「Claude 提示词缓存」时交给它。别的中转若支持 cache_control 可选「开启」，上游不认时会自动去掉重发。详见「说明」页。</p>'
         + '<details class="wide ra-fold"><summary>' + icon('chevron') + '反代专用参数</summary><div class="ra-fold-body">'
         + '<div class="ra-field-stack"><label for="ra-model-json">额外请求参数（JSON 对象）</label>'
         + '<textarea id="ra-model-json" class="is-code" data-s="model.modelParameters" rows="3" spellcheck="false" placeholder="{}">' + esc(JSON.stringify(profile.modelParameters || {}, null, 2)) + '</textarea></div>'
