@@ -60,13 +60,14 @@ export const GACHA_STYLE = `
 .bs-gacha{position:fixed;inset:0;z-index:1250;display:flex;align-items:center;justify-content:center;padding:14px;background:var(--gc-scrim);color:var(--gc-ink);font:14px/1.6 ${OCTO_SANS};letter-spacing:.02em;--gc-gold:var(--gc-acc)}
 .bs-gacha[hidden],.bs-gacha [hidden]{display:none!important}
 .bs-gacha *{box-sizing:border-box}
-/* 读者把面板放在酒馆主页面里：屏蔽酒馆对表单控件的全局样式（它用 :not(#nothing) 提高优先级），按钮、标题沿用面板自己的字体。 */
+/* 读者把面板放在酒馆主页面里：屏蔽酒馆对表单控件的全局样式（它用 :not(#nothing) 提高优先级），按钮、标题沿用面板自己的字体。
+   有些用户的酒馆主题还会给输入框写带 !important 的深色底，所以输入框的底色、字色、边框也带 !important（见 .gc-form 那条）。 */
 .bs-gacha{text-align:left;text-transform:none}
 .bs-gacha :is(h2,h3,p,ul,ol,li,small,b,time,figure){text-transform:none;text-shadow:none}
 .bs-gacha a{color:inherit}
 .bs-gacha :is(small,b,strong,em,time){color:inherit}
 .bs-gacha :is(input,select):not(#gc-x){margin:0;box-shadow:none;filter:none;transform:none;font:inherit;line-height:1.4}
-.bs-gacha input[type=checkbox]:not(#gc-x){-webkit-appearance:checkbox;appearance:auto;display:inline-block;flex:none;width:16px;height:16px;margin:4px 0 0;padding:0;border:0;border-radius:0;background:none;accent-color:var(--gc-acc);cursor:pointer}
+.bs-gacha input[type=checkbox]:not(#gc-x){-webkit-appearance:checkbox;appearance:auto;display:inline-block;flex:none;width:16px;height:16px;margin:4px 0 0;padding:0;border:0!important;border-radius:0;background:none!important;box-shadow:none!important;accent-color:var(--gc-acc);cursor:pointer}
 .bs-gacha input[type=checkbox]:not(#gc-x):before,.bs-gacha input[type=checkbox]:not(#gc-x):after{content:none;display:none}
 .bs-gacha select:not(#gc-x){-webkit-appearance:auto;appearance:auto;height:auto;width:auto;max-width:100%}
 .bs-gacha button,.bs-gacha input,.bs-gacha select{font:inherit;color:inherit}
@@ -374,7 +375,8 @@ export const GACHA_STYLE = `
 .gc-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:8px 0}
 .gc-row label{color:var(--gc-sub);font-size:13px;letter-spacing:.06em}
 .gc-form .gc-tiers input[type=text]{flex:1 1 5.5em;min-width:5.5em}
-.gc-form input[type=number],.gc-form input[type=text],.gc-form input[type=password],.gc-form input[type=url],.gc-form select{min-height:34px;padding:4px 10px;border:1px solid var(--gc-field-line);border-radius:0;background:var(--gc-field);color:var(--gc-field-ink)}
+.gc-form input[type=number],.gc-form input[type=text],.gc-form input[type=password],.gc-form input[type=url],.gc-form select{min-height:34px;padding:4px 10px}
+.gc-form :is(input[type=number],input[type=text],input[type=password],input[type=url],select):not(#gc-x){border:1px solid var(--gc-field-line)!important;border-radius:0!important;background:var(--gc-field)!important;color:var(--gc-field-ink)!important;-webkit-text-fill-color:currentColor!important;box-shadow:none!important}
 .gc-form input[type=number]{width:120px}
 .gc-form input[type=text],.gc-form input[type=password],.gc-form input[type=url]{flex:1;min-width:160px}
 .gc-form input:focus-visible,.gc-form select:focus-visible{outline:2px solid ${mix('--gc-acc', 70)};outline-offset:1px}

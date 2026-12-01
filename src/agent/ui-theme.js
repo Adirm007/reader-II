@@ -143,14 +143,19 @@
     '{R} .ra-shell:focus,{R} .ra-shell:focus-visible{outline:none}',
 
     /* ---------- 表单控件 ---------- */
-    '{R} ' + FIELD + '{appearance:none;-webkit-appearance:none;display:inline-block;width:auto;min-width:0;max-width:100%;height:auto;min-height:36px;max-height:none;margin:0;padding:7px 10px;border:1px solid var(--rt-line2);border-radius:var(--rt-r);background-color:var(--rt-field);color:var(--rt-ink);font:14px/1.5 var(--rt-font);letter-spacing:normal;box-shadow:none;outline:none;opacity:1;filter:none;transition:border-color .15s,box-shadow .15s}',
-    '{R} ' + FIELD + ':focus{border-color:var(--rt-focus);box-shadow:0 0 0 3px var(--rt-ring);outline:none}',
+    /*
+     * 底色、字色、边框与阴影带 !important：有些用户的酒馆主题（自定义 CSS 或美化扩展）会写
+     * 「textarea, select { background: 深色 !important }」这类规则，只靠 id 优先级压不住带 !important 的声明，
+     * 结果是深色底配深色字、下拉箭头也被抹掉。两边都带 !important 时比优先级，带根节点 id 的这几条胜出。
+     */
+    '{R} ' + FIELD + '{appearance:none;-webkit-appearance:none;display:inline-block;width:auto;min-width:0;max-width:100%;height:auto;min-height:36px;max-height:none;margin:0;padding:7px 10px;border:1px solid var(--rt-line2)!important;border-radius:var(--rt-r)!important;background-color:var(--rt-field)!important;background-image:none!important;color:var(--rt-ink)!important;-webkit-text-fill-color:currentColor!important;font:14px/1.5 var(--rt-font);letter-spacing:normal;box-shadow:none!important;outline:none;opacity:1;filter:none!important;backdrop-filter:none!important;transition:border-color .15s,box-shadow .15s}',
+    '{R} ' + FIELD + ':focus{border-color:var(--rt-focus)!important;box-shadow:0 0 0 3px var(--rt-ring)!important;outline:none}',
     /* 酒馆的 textarea::placeholder 带 !important，这里也得带。 */
     '{R} ' + FIELD + '::placeholder{color:var(--rt-ink3)!important;opacity:.75}',
     '{R} ' + FIELD + ':disabled{opacity:.55}',
     '{R} input[type="search"]::-webkit-search-cancel-button{-webkit-appearance:none;display:none}',
-    '{R} select{padding-right:30px;background-image:var(--rt-arrow);background-repeat:no-repeat;background-position:right 10px center;background-size:10px 6px;text-overflow:ellipsis;cursor:pointer}',
-    '{R} select option,{R} select option:not(:checked){background-color:#fffdf8;color:#222}',
+    '{R} select{padding-right:30px;background-image:var(--rt-arrow)!important;background-repeat:no-repeat!important;background-position:right 10px center!important;background-size:10px 6px!important;text-overflow:ellipsis;cursor:pointer}',
+    '{R} select option,{R} select option:not(:checked){background-color:#fffdf8!important;color:#222!important}',
     '{R} textarea{display:block;width:100%;resize:vertical;line-height:1.6}',
     '{R} textarea.is-code{min-height:86px;font:12.5px/1.6 var(--rt-mono)}',
 
@@ -237,7 +242,7 @@
     '{C} .ra-ai{box-shadow:0 1px 3px rgba(43,33,26,.1)}',
     '{C} .ra-user{box-shadow:inset 0 0 0 1px rgba(224,190,122,.28),0 2px 5px rgba(43,33,26,.28)}',
     /* 输入框是点单纸的横格：行高与格距都是 28px，字正好落在格子里。 */
-    '{C} #ra-text{min-height:56px;padding:0 13px;line-height:28px;background-image:repeating-linear-gradient(180deg,transparent 0 27px,rgba(43,106,160,.14) 27px 28px);background-attachment:local}',
+    '{C} #ra-text{min-height:56px;padding:0 13px;line-height:28px;background-image:repeating-linear-gradient(180deg,transparent 0 27px,rgba(43,106,160,.14) 27px 28px)!important;background-attachment:local!important}',
 
     /* 盛夏：航空信 */
     '{S} .ra-shell{border:10px solid transparent;border-radius:4px;background:linear-gradient(var(--rt-paper),var(--rt-paper)) padding-box,' + AIRMAIL + ' border-box;box-shadow:0 24px 60px rgba(21,78,110,.4)}',
