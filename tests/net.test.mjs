@@ -404,6 +404,7 @@ test('MCP · TauriTavern：经 api.mcp 同步目录、调用、权限映射与�
       },
       tools: { testCall: async (input) => {
         sent.push(input);
+        if (input.nativeName === 'crawl' && input.argumentsJson.includes('rate-limit')) return { outcome: 'known_response', response: { kind: 'rejected', httpStatus: 429, retryAfter: '30' } };
         if (input.nativeName === 'crawl') return { outcome: 'outcome_unknown', code: 'x', message: '连接中断' };
         return { outcome: 'known_response', response: { kind: 'tool_result', isError: false, textBlocks: [{ index: 0, text: '结果：' + input.argumentsJson }], diagnostics: [] } };
       } },
@@ -431,9 +432,13 @@ test('MCP · TauriTavern：经 api.mcp 同步目录、调用、权限映射与�
   same(asked, [search, crawl], '宿主仅提供需要用户逐次发起的测试调用');
   assert.equal(second.steps[0].ok, false);
   assert.match(second.steps[0].summary, /不确定这次调用有没有被执行/);
+  replies.push(call(crawl, { url: 'https://rate-limit.test' }), '被限流了。');
+  const limited = await agent.run('再抓', { confirm });
+  assert.equal(limited.steps[0].ok, false);
+  assert.match(limited.steps[0].summary, /拒绝了请求.*HTTP 429.*未执行.*30/);
   replies.push(call(search, { q: '再次查询' }), '结束。');
   await agent.run('再搜', { confirm: async () => { delete exa.toolPermissions.search; return 'allow'; } });
-  assert.equal(sent.length, 2, '确认期间宿主撤回许可，不能发出 testCall');
+  assert.equal(sent.length, 3, '确认期间宿主撤回许可，不能发出 testCall');
   exa.state = 'paused';
   await api.mcp.scanTauri();
   assert.ok(!agent.listTools().some(tool => tool.name === crawl));

@@ -97,7 +97,13 @@
           ? host.crypto.randomUUID() : 'reader-' + Date.now().toString(36) + '-' + (++nextId).toString(36);
         var locale = String(host.document && host.document.documentElement && host.document.documentElement.lang
           || host.navigator && host.navigator.language || 'en').toLowerCase();
-        cancel = function () { return abi.invoke.safeInvoke('cancel_chat_completion_generation', { requestId: requestId }); };
+        cancel = function () {
+          return Promise.resolve().then(function () {
+            return abi.invoke.safeInvoke('cancel_generation', { requestId: requestId });
+          }).catch(function () {
+            return abi.invoke.safeInvoke('cancel_chat_completion_generation', { requestId: requestId });
+          });
+        };
         return abi.invoke.safeInvoke('generate_chat_completion', { requestId: requestId, dto: dto, locale: locale });
       }
       if (route.abi) {

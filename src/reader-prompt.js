@@ -383,7 +383,7 @@
     /* MessageFormatter 的钩子摘不掉，所以只登记一次、内容可换：扩展重新加载后换成新的实现。 */
     function installFormatter() {
       var ctx = context();
-      var formatter = ctx && ctx.MessageFormatter;
+      var formatter = ctx && (ctx.messageFormatter || ctx.MessageFormatter);
       if (!formatter || typeof formatter.addHook !== 'function' || !formatter.stage) return false;
       var slot = host.__ReaderIIFormatHook;
       if (!slot) {
@@ -400,6 +400,45 @@
       slot.run = formatForDisplay;
       stops.push(function () { if (slot.run === formatForDisplay) slot.run = null; });
       return true;
+    }
+
+    /* 主包是空闲时延迟加载的，挂上 messageFormatter 钩子时首屏楼层可能已按原文画好；只补刷确实还露着未处理内容的已挂载楼层。 */
+    function hasVisibleHiddenBlock(raw, renderedText) {
+      function leaked(regex) {
+        regex.lastIndex = 0;
+        var match;
+        while ((match = regex.exec(raw)) !== null) {
+          var inner = String(match[0]).replace(/<[^>]+>/g, '').trim();
+          if (inner && renderedText.indexOf(inner) >= 0) return true;
+        }
+        return false;
+      }
+      if (/<READER_(?:FP|TASK|ACTION)_EVENT>/i.test(raw) && leaked(EVENT_RE)) return true;
+      if (!hostHasMvu() && /<UpdateVariable>/i.test(raw) && leaked(UPDATE_RE)) return true;
+      return false;
+    }
+
+    function refreshFormattedBlocks() {
+      if (!formatter || !enabled()) return;
+      var ctx = context();
+      var doc = env && env.document || host && host.document;
+      if (!ctx || !Array.isArray(ctx.chat) || typeof ctx.updateMessageBlock !== 'function' || !doc || typeof doc.querySelectorAll !== 'function') return;
+      var nodes = doc.querySelectorAll('.mes[mesid]');
+      for (var index = 0; index < nodes.length; index += 1) {
+        var node = nodes[index];
+        var id = Math.trunc(Number(node.getAttribute('mesid')));
+        if (!Number.isFinite(id) || id < 0 || id >= ctx.chat.length) continue;
+        var message = ctx.chat[id];
+        if (!message || message.is_user || message.is_system || typeof message.mes !== 'string' || !message.mes) continue;
+        var formatted = formatForDisplay(message.mes, { messageId: id, isUser: false, isReasoning: false });
+        if (formatted === message.mes) continue;
+        var textEl = typeof node.querySelector === 'function' ? node.querySelector('.mes_text') : null;
+        if (!textEl) continue;
+        var needsDream = DREAM_TAG.test(message.mes) && depthOf(id) <= DREAM_DEPTH && !textEl.querySelector('[data-reader-dream-slot]');
+        var needsStrip = hasVisibleHiddenBlock(message.mes, String(textEl.textContent || ''));
+        if (!needsDream && !needsStrip) continue;
+        try { ctx.updateMessageBlock(id, message); } catch (error) { log.warn('[ReaderII] 补刷楼层显示失败', error); }
+      }
     }
 
     function regexList() {
@@ -945,7 +984,8 @@
     });
 
     var formatter = installFormatter();
-    if (!formatter) installRegexFallback();
+    if (formatter) refreshFormattedBlocks();
+    else installRegexFallback();
     later(retireOnce, 2500);
 
     /* 启用状态变了：已经画出来的楼层要按新的规则重画一遍（来信插槽、事件块）。 */

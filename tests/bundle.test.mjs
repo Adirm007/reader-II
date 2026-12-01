@@ -93,7 +93,7 @@ function promptHost({ local = {}, stat = {}, formatter = false, kit = {}, resolv
     saveMetadataDebounced() {}, saveSettingsDebounced() {},
     setExtensionPrompt: (...args) => calls.push(args),
   };
-  if (formatter) ctx.MessageFormatter = { stage: { BEFORE_REGEX: 1 }, addHook: (fn) => hooks.push(fn) };
+  if (formatter) ctx.messageFormatter = { stage: { BEFORE_REGEX: 'beforeRegex' }, order: { EARLY: 10 }, addHook: (fn) => hooks.push(fn) };
   const host = { addEventListener() {}, removeEventListener() {} };
   const api = { kit: { chatKey: () => '', ...kit }, isEnabled: () => true, hostMvu: () => true };
   const runtime = m.createPromptRuntime(api, {
@@ -221,4 +221,60 @@ test('没有 MessageFormatter 时安装两条内置正则且不重复，能隐�
     const again = h.m.createPromptRuntime(h.api, { host: h.host, context: () => h.ctx, resolveFunction: () => null });
     assert.equal(rules.length, 2); again.dispose();
   } finally { h.runtime.dispose(); }
+});
+
+test('标准 messageFormatter 挂载生效并补刷已渲染的首屏未处理楼层，且兼容旧大写属性名', () => {
+  const { m } = modules([PROMPTS_MODULE, 'src/reader-prompt-placement.js', 'src/reader-prompt.js']);
+  const hooks = [], refreshed = [];
+  const makeNode = (id, { hasSlot = false, text = '' } = {}) => ({
+    getAttribute: (name) => name === 'mesid' ? String(id) : null,
+    querySelector: (sel) => sel === '.mes_text' ? {
+      textContent: text,
+      querySelector: (inner) => inner === '[data-reader-dream-slot]' && hasSlot ? {} : null,
+    } : null,
+  });
+  const nodes = [
+    makeNode(0, { hasSlot: false, text: '欢迎回来' }),
+    makeNode(1, { hasSlot: true, text: '已挂插槽' }),
+    makeNode(2, { hasSlot: false, text: '旁白 {"event_id":"fp1"}' }),
+  ];
+  const ctx = {
+    chatMetadata: { variables: {} }, extensionSettings: { regex: [] },
+    chat: [
+      { is_user: false, mes: '正文<dream=2>欢迎回来</dream>' },
+      { is_user: false, mes: '正文<dream=3>已挂插槽</dream>' },
+      { is_user: false, mes: '旁白<READER_FP_EVENT>{"event_id":"fp1"}</READER_FP_EVENT>' },
+    ],
+    messageFormatter: { stage: { BEFORE_REGEX: 'beforeRegex' }, order: { EARLY: 10 }, addHook: (fn, opts) => hooks.push({ fn, opts }) },
+    updateMessageBlock: (id) => refreshed.push(id),
+    saveMetadataDebounced() {}, saveSettingsDebounced() {}, setExtensionPrompt() {},
+  };
+  const doc = { querySelectorAll: (sel) => sel === '.mes[mesid]' ? nodes : [] };
+  const runtime = m.createPromptRuntime({ kit: { chatKey: () => 'k' }, isEnabled: () => true, hostMvu: () => true }, {
+    host: { addEventListener() {}, removeEventListener() {}, document: doc }, document: doc,
+    context: () => ctx, getVariables: () => ({}), resolveFunction: () => null, console: { info() {}, warn() {}, error() {} },
+  });
+  try {
+    assert.equal(runtime.usesFormatter, true);
+    assert.equal(hooks.length, 1);
+    assert.equal(hooks[0].opts.stage, 'beforeRegex');
+    assert.equal(ctx.extensionSettings.regex.length, 0, '使用 messageFormatter 时不写入内置正则');
+    assert.deepEqual(refreshed, [0, 2], '只补刷未处理的楼层，已挂好插槽的楼层不重绘');
+    assert.match(hooks[0].fn('正文<dream=2>欢迎回来</dream>', { messageId: 0, isUser: false, isReasoning: false }), /data-reader-dream-slot="1".*data-reader-dream-expr="2"/);
+  } finally { runtime.dispose(); }
+
+  const legacyHooks = [];
+  const legacyRuntime = m.createPromptRuntime({ kit: { chatKey: () => 'k' }, isEnabled: () => true, hostMvu: () => true }, {
+    host: { addEventListener() {}, removeEventListener() {} },
+    context: () => ({
+      chatMetadata: { variables: {} }, extensionSettings: { regex: [] }, chat: [],
+      MessageFormatter: { stage: { BEFORE_REGEX: 1 }, addHook: (fn) => legacyHooks.push(fn) },
+      saveMetadataDebounced() {}, saveSettingsDebounced() {}, setExtensionPrompt() {},
+    }),
+    getVariables: () => ({}), resolveFunction: () => null, console: { info() {}, warn() {}, error() {} },
+  });
+  try {
+    assert.equal(legacyRuntime.usesFormatter, true);
+    assert.equal(legacyHooks.length, 1);
+  } finally { legacyRuntime.dispose(); }
 });

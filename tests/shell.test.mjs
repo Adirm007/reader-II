@@ -29,7 +29,8 @@ const HTML_NAME1 = NAME1.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;'
 const EVENTS = {
   CHAT_CHANGED: 'chat_id_changed', MESSAGE_SENT: 'message_sent', USER_MESSAGE_RENDERED: 'user_message_rendered',
   CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_RECEIVED: 'message_received', MESSAGE_UPDATED: 'message_updated',
-  MESSAGE_EDITED: 'message_edited', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted', GENERATION_ENDED: 'generation_ended',
+  MESSAGE_EDITED: 'message_edited', MESSAGE_SWIPED: 'message_swiped', MESSAGE_DELETED: 'message_deleted',
+  GENERATION_ENDED: 'generation_ended', GENERATION_STOPPED: 'generation_stopped', STREAM_TOKEN_RECEIVED: 'stream_token_received',
 };
 
 /* 假控制器：记下壳注入的东西，提供 ReaderController 的接口。字符串里的两个宏要被壳按 script 模式替换。 */
@@ -101,6 +102,7 @@ const HOST_HTML = `<!doctype html>
     getCurrentChatId: function () { return world.chatId; },
     get name1() { return world.name1; },
     get name2() { return world.name2; },
+    get streamingProcessor() { return world.streamingProcessor || null; },
     chatMetadata: { variables: {} },
     eventTypes: { GENERATION_AFTER_COMMANDS: 'generation_after_commands' },
     eventSource: {
@@ -585,5 +587,44 @@ test('资源包坏了：控制器不起，插槽标记 failed 并保留原文', 
     assert.deepEqual(r, { text: '第一封信 <b>粗体</b>', frames: 0, opened: false });
     assert.ok(page.problems.some((line) => line.includes('控制器资源包不完整')), page.problems.join('\n'));
     assert.ok(page.problems.some((line) => line.includes('轻信挂载失败，已保留原文')), page.problems.join('\n'));
+  } finally { await page.close(); }
+});
+
+test('流式增量复用期间暂缓挂载正在生成的楼层，不阻断历史楼层，流式结束后立刻挂载', { skip: SKIP }, async () => {
+  const page = await openPage('/host.html');
+  try {
+    await page.evaluate('(async () => { await window.ReaderShell.ready; return true; })()');
+    await page.waitFor('[0, 1, 3].every((id) => window.ReaderShell.getLetters(id).length === 1)');
+    const during = await page.evaluate(`(async () => {
+      const w = window.__world;
+      w.chat.push({ mes: 'm4', swipe_id: 0 });
+      w.streamingProcessor = { messageId: 4, isFinished: false, isStopped: false };
+      window.__emit('STREAM_TOKEN_RECEIVED');
+      window.__message(4, '流式楼层' + window.__slot('流式中的信'));
+      window.__message(2, '历史楼层' + window.__slot('历史里的信'));
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      const streamingSlot = document.querySelector('.mes[mesid="4"] [data-reader-dream-slot]');
+      const historySlot = document.querySelector('.mes[mesid="2"] [data-reader-dream-slot]');
+      return {
+        streamingMounted: streamingSlot ? streamingSlot.getAttribute('data-reader-mounted') : null,
+        streamingFrames: document.querySelectorAll('.mes[mesid="4"] iframe[data-reader-dream-frame]').length,
+        historyMounted: historySlot ? historySlot.getAttribute('data-reader-mounted') : null,
+        historyLetters: window.ReaderShell.getLetters(2).length,
+      };
+    })()`);
+    assert.equal(during.streamingMounted, null, '流式进行中暂缓挂载目标楼层的插槽');
+    assert.equal(during.streamingFrames, 0, '流式进行中不插入轻信 iframe');
+    assert.equal(during.historyMounted, '1', '历史楼层在流式期间依然正常挂载');
+    assert.equal(during.historyLetters, 1);
+
+    await page.evaluate(`(() => {
+      window.__world.streamingProcessor = null;
+      window.__emit('GENERATION_ENDED');
+      return true;
+    })()`);
+    await page.waitFor('window.ReaderShell.getLetters(4).length === 1');
+    const after = await page.evaluate('window.ReaderShell.getLetters(4).map((item) => item.html.trim())');
+    assert.deepEqual(after, ['流式中的信']);
+    assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });

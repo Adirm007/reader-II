@@ -23,8 +23,11 @@
   ];
   var CHANGE_EVENTS = [
     'CHAT_CHANGED', 'MESSAGE_SENT', 'USER_MESSAGE_RENDERED', 'CHARACTER_MESSAGE_RENDERED', 'MESSAGE_RECEIVED',
-    'MESSAGE_UPDATED', 'MESSAGE_EDITED', 'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'GENERATION_ENDED'
+    'MESSAGE_UPDATED', 'MESSAGE_EDITED', 'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'GENERATION_ENDED', 'GENERATION_STOPPED'
   ];
+  var STREAM_END_EVENTS = {
+    CHAT_CHANGED: true, CHARACTER_MESSAGE_RENDERED: true, MESSAGE_RECEIVED: true, GENERATION_ENDED: true, GENERATION_STOPPED: true
+  };
   var CONTROLLER_GLOBALS = ['eventOn', 'eventMakeFirst', 'eventEmit', 'tavern_events', 'getCurrentMessageId', 'getAllVariables'];
   var SLOT = '[data-reader-dream-slot]';
   var SOURCE = '[data-reader-dream-source]';
@@ -32,8 +35,10 @@
   var LETTER_FRAME = 'data-reader-dream-frame';
   var MESSAGE_ID = 'data-reader-message-id';
   var SCAN_DELAY_MS = 30;
-  /* 流式输出时每来一段字，酒馆都会重画整楼，插槽也跟着换新。插槽要稳定这么久才挂，免得每段字都建一个 iframe。 */
+  /* 流式输出时插槽要稳定这么久才挂，免得每段字都建一个 iframe；仍在流式写入的楼层本身会等到本轮流式结束后再挂。 */
   var STABLE_MS = 250;
+  /* 若宿主仅发了 STREAM_TOKEN_RECEIVED 而漏发结束事件，超过这段静默时间后自动放行，避免插槽永久等待。 */
+  var STREAM_IDLE_MS = 3000;
   /* 生成前最多等控制器这么久：控制器起不来时不能把生成一直卡住。 */
   var PREPARE_TIMEOUT_MS = 10000;
   var MAX_DEPTH = 6;
@@ -97,6 +102,7 @@
     var pendingDocs = [];
     var scanTimer = null;
     var scanDue = 0;
+    var streaming = { active: false, at: 0 };
 
     /* ---------- 宿主信息 ---------- */
     function context() {
@@ -572,9 +578,26 @@
       });
     }
 
-    function scanDocument(document, force, depth) {
+    /* 流式输出期间暂缓挂载正在生成的那一楼，避免增量复用的宿主被外部改写 DOM 后整楼重绘；历史楼层照常挂载。 */
+    function streamingMessageId() {
+      var ctx = context();
+      var proc = ctx && ctx.streamingProcessor;
+      if (proc && !proc.isFinished && !proc.isStopped) {
+        var id = Number(proc.messageId);
+        return Number.isInteger(id) && id >= 0 ? String(id) : String(latestMessageId());
+      }
+      if (streaming.active) {
+        if (Date.now() - streaming.at < STREAM_IDLE_MS) return String(latestMessageId());
+        streaming.active = false;
+        streaming.at = 0;
+      }
+      return null;
+    }
+
+    function scanDocument(document, force, depth, activeStreamId) {
       if (state.stopped || inert || !enabled() || !document || depth > MAX_DEPTH || typeof document.querySelectorAll !== 'function') return 0;
       observeDocument(document);
+      var streamId = force ? null : (depth === 0 ? streamingMessageId() : activeStreamId);
       var count = 0;
       var now = Date.now();
       var slots = document.querySelectorAll(SLOT);
@@ -583,6 +606,13 @@
         var mark = slot.getAttribute(MOUNTED);
         /* loading 却不在本壳的挂载中：外层渲染复制出来的陈旧占位，或上一个壳没挂完，重新挂。 */
         if (mark === '1' || mark === 'failed' || mounting.has(slot)) continue;
+        if (streamId !== null) {
+          var slotMessageId = messageIdOf(slot);
+          if (slotMessageId === streamId || slotMessageId == null) {
+            scheduleScan(document, STABLE_MS);
+            continue;
+          }
+        }
         if (!force) {
           var seen = firstSeen.get(slot);
           if (seen === undefined) { seen = now; firstSeen.set(slot, now); }
@@ -592,7 +622,7 @@
         mountSlot(slot);
       }
       eachChildFrame(document, function (frame, inner) {
-        if (!frame.hasAttribute(LETTER_FRAME)) count += scanDocument(inner, force, depth + 1);
+        if (!frame.hasAttribute(LETTER_FRAME)) count += scanDocument(inner, force, depth + 1, streamId);
       });
       return count;
     }
@@ -689,6 +719,8 @@
       clearTimeout(scanTimer);
       scanTimer = null;
       pendingDocs.length = 0;
+      streaming.active = false;
+      streaming.at = 0;
       state.letters.clear();
       try { if (host.ReaderShell === shell) delete host.ReaderShell; } catch (error) { /* ignore */ }
     }
@@ -739,11 +771,23 @@
 
     var subscribed = false;
     CHANGE_EVENTS.forEach(function (name) {
-      var handle = listen(name, onTavernEvent);
+      var handler = STREAM_END_EVENTS[name] ? function () {
+        streaming.active = false;
+        streaming.at = 0;
+        onTavernEvent();
+      } : onTavernEvent;
+      var handle = listen(name, handler);
       if (!handle) return;
       subscribed = true;
       if (typeof handle.stop === 'function') state.stops.push(function () { handle.stop(); });
     });
+    var streamTokenHandle = listen('STREAM_TOKEN_RECEIVED', function () {
+      streaming.active = true;
+      streaming.at = Date.now();
+    });
+    if (streamTokenHandle && typeof streamTokenHandle.stop === 'function') {
+      state.stops.push(function () { streamTokenHandle.stop(); });
+    }
     if (!subscribed) {
       /* 没有酒馆事件可听（预览页）：至少接住显式的聊天切换。 */
       doc.addEventListener('reader:chat-changed', onTavernEvent);

@@ -509,6 +509,11 @@
           return (text || '（工具没有返回文字）') + (notes ? '\n（' + notes + '）' : '');
         }
         if (response.kind === 'server_error') throw mcpError({ code: response.code, message: response.message });
+        if (response.kind === 'rejected') {
+          var status = response.httpStatus ? 'HTTP ' + response.httpStatus : '被拒绝';
+          var retry = response.retryAfter ? '，请于 ' + String(response.retryAfter) + ' 后重试' : '';
+          throw new Error('MCP 服务器拒绝了请求（' + status + '，未执行' + retry + '）');
+        }
         throw new Error('MCP 服务器给了这里处理不了的回应（' + String(response.responseType || '') + '）：' + String(response.message || ''));
       }
       if (outcome && outcome.outcome === 'not_sent') throw new Error('请求没有发出：' + String(outcome.message || outcome.code || ''));

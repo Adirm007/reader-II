@@ -30,7 +30,7 @@ test('酒馆原生传输沿用后台鉴权、身份和取消接口，跳过展�
   assert.ok(!Object.hasOwn(dto, '_tauritavern_stable_chat_id'));
 });
 
-test('取消和超时只取消本次原生请求，拒绝过期结果', async () => {
+test('取消和超时只取消本次原生请求，拒绝过期结果，并在旧宿主上回退旧取消命令', async () => {
   for (const timeout of [false, true]) {
     const controller = new AbortController();
     const calls = [];
@@ -38,7 +38,7 @@ test('取消和超时只取消本次原生请求，拒绝过期结果', async ()
     const started = new Promise(resolve => { indicateStart = resolve; });
     const env = { host: { __TAURITAVERN__: { invoke: { safeInvoke: async (name, args) => {
       calls.push({ name, args });
-      if (name === 'cancel_chat_completion_generation') return;
+      if (name === 'cancel_generation') return;
       indicateStart();
       return new Promise(resolve => { finish = resolve; });
     } } } } };
@@ -47,11 +47,32 @@ test('取消和超时只取消本次原生请求，拒绝过期结果', async ()
     if (!timeout) controller.abort();
     await assert.rejects(pending, timeout ? /超时/ : { name: 'AbortError' });
     finish(completion);
-    assert.deepEqual(calls.map(call => call.name), ['generate_chat_completion', 'cancel_chat_completion_generation']);
+    assert.deepEqual(calls.map(call => call.name), ['generate_chat_completion', 'cancel_generation']);
     assert.equal(calls[0].args.requestId, calls[1].args.requestId);
     await assert.rejects(send(env, body, AbortSignal.abort()), { name: 'AbortError' });
     assert.equal(calls.length, 2);
   }
+
+  // 旧版宿主没有统一的 cancel_generation 时，自动回退到 cancel_chat_completion_generation。
+  const legacyCalls = [];
+  let legacyFinish, legacyStarted;
+  const started = new Promise(resolve => { legacyStarted = resolve; });
+  const legacyEnv = { host: { __TAURITAVERN__: { invoke: { safeInvoke: async (name, args) => {
+    legacyCalls.push({ name, args });
+    if (name === 'cancel_generation') throw new Error('Command cancel_generation not found');
+    if (name === 'cancel_chat_completion_generation') return;
+    legacyStarted();
+    return new Promise(resolve => { legacyFinish = resolve; });
+  } } } } };
+  const controller = new AbortController();
+  const pending = send(legacyEnv, body, controller.signal, 0);
+  await started;
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  legacyFinish(completion);
+  assert.deepEqual(legacyCalls.map(call => call.name), ['generate_chat_completion', 'cancel_generation', 'cancel_chat_completion_generation']);
+  assert.equal(legacyCalls[0].args.requestId, legacyCalls[2].args.requestId);
 });
 
 test('Tauri safeInvoke 的拒绝保留命令错误的状态，授权取消直接结束', async () => {
