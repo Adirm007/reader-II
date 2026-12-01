@@ -3,7 +3,7 @@
 
   var modules = root.__ReaderIIModules = root.__ReaderIIModules || {};
   var HOST_KIND_KEY = 'reader_ii_host_kind';
-  /* 默认启用角色卡。用户的选择随卡保存，群聊使用聊天元数据。 */
+  /* 角色卡默认停用，需在助手设置中手动开启正文读者系统。用户的选择随卡保存，群聊使用聊天元数据。 */
   var CARD_FIELD = 'reader_ii';
   var CHAT_FLAG = 'reader_ii_enabled';
   var LATEST = { type: 'message', message_id: 'latest' };
@@ -153,7 +153,7 @@
     var card = cardFlag();
     if (card !== undefined && (typeof ctx.writeExtensionField === 'function' || savesCardPreference)) return card;
     if (meta && typeof meta[CHAT_FLAG] === 'boolean') return meta[CHAT_FLAG];
-    return card !== false;
+    return card === true;
   }
 
   async function setEnabled(value) {

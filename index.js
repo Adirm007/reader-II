@@ -65,7 +65,7 @@ function addEntries() {
       window.__ReaderIISlash = true;
       ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({
         name: 'yume',
-        helpString: '打开 Reader-II。有角色卡时进入大厅，无卡或本卡停用时进入助手。带内容时让助手回答。',
+        helpString: '打开 Reader-II。本卡已启用时进入大厅，默认未启用或无卡时进入助手。带内容时让助手回答。',
         unnamedArgumentList: [],
         callback: async (_args, text) => {
           const input = String(text ?? '').trim();

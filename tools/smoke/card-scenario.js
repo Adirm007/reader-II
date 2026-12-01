@@ -33,15 +33,27 @@ async function main() {
     window.ReaderII.memory.saveSettings({ enabled: true, autoExtract: true, everyTurns: 1, keepRecent: 0 });
     return mock.native ? '没有酒馆助手、没有 MVU' : '有酒馆助手与 MVU';
   });
-  await step('新卡默认注入；统一入口直接进入大厅', async () => {
-    assert(window.ReaderII.lobby.isEnabled(), '新卡应默认启用');
+  await step('新卡默认停用且不注入；首次点入口直接进助手，手动启用后进入大厅', async () => {
+    assert(!window.ReaderII.lobby.isEnabled(), '新卡应默认停用');
     await mock.eventSource.emit(mock.ctx.eventTypes.GENERATION_AFTER_COMMANDS, 'normal', {}, false);
-    assert(mock.prompts.reader_ii_core?.text, '默认启用的卡没有注入核心提示词');
+    assert(!mock.prompts.reader_ii_core?.text, '默认停用的卡不应注入核心提示词');
     const menu = await until(() => $('#reader-ii-menu'), '扩展菜单');
     assert(menu.textContent.trim() === 'Reader-II', '菜单名称不对');
     menu.click();
-    await until(() => window.ReaderII.lobby.isEnabled() && $('#dlb-overlay'), '启用并打开大厅', 20000);
-    assert(mock.confirms.length === 0, '默认启用时仍在询问');
+    await until(() => $('#reader-agent-overlay')?.open && $('.ra-pane[data-pane="chat"].is-on'), '首次打开直接进助手', 20000);
+    assert(!$('#dlb-overlay'), '默认停用时不应打开大厅');
+    assert(!window.ReaderII.lobby.isEnabled(), '打开助手不应自动启用卡');
+    assert(mock.confirms.length === 0, '首次打开仍在询问');
+    $('[data-tab="settings"]').click();
+    const toggle = () => $('#ra-reader-card [data-act="card-toggle"]');
+    await until(() => toggle()?.getAttribute('aria-checked') === 'false', '新卡设置开关应为关');
+    toggle().click();
+    await until(() => window.ReaderII.lobby.isEnabled() && toggle()?.getAttribute('aria-checked') === 'true', '手动启用卡');
+    window.ReaderII.agent.close();
+    await mock.eventSource.emit(mock.ctx.eventTypes.GENERATION_AFTER_COMMANDS, 'normal', {}, false);
+    assert(mock.prompts.reader_ii_core?.text, '手动启用后没有注入核心提示词');
+    menu.click();
+    await until(() => window.ReaderII.lobby.isEnabled() && $('#dlb-overlay'), '启用后打开大厅', 20000);
   });
   await step('同一张卡可新建、切换与删除独立的助手对话', async () => {
     const threads = window.ReaderII.agent.threads;
@@ -303,6 +315,11 @@ async function main() {
       // 旧卡脚本曾向父窗口写入 ReaderAgent 占位。卸载时酒馆助手会还原它写入前的属性。
       delete window.ReaderAgent;
       await enter(secondCard, '第二张卡的第一段聊天');
+      assert(!window.ReaderII.lobby.isEnabled(), '切换到的全新角色卡应默认停用');
+      $('#reader-ii-menu').click();
+      await until(() => $('#reader-agent-overlay')?.open && $('.ra-pane[data-pane="chat"].is-on'), '新卡首次打开直接进入助手');
+      agent.close();
+      await window.ReaderII.lobby.enable();
       await openFromDesk('eggagent', 'chat');
       await enter(secondCard, '第二张卡的另一段聊天');
       await openFromDesk('eggagentset', 'settings');

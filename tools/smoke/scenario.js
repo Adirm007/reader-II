@@ -107,8 +107,9 @@ async function main() {
     assert(errors.length === 0, errors.join(' | ').slice(0, 300));
   });
 
-  await step('新卡默认启用，助手记忆仍按其独立开关控制', async () => {
+  await step('新卡默认停用正文读者，助手记忆仍按其独立开关控制', async () => {
     await sleep(200);
+    assert(!window.ReaderII.lobby.isEnabled(), '新卡应默认关闭 Reader-II');
     const injected = mock.prompts['reader-ii-memory'];
     assert(!injected || !(injected.text || injected.content), '记忆共享关闭时注入了正文记忆');
     assert(mock.llmCalls.length === 0, '启动后就调用了模型');
@@ -122,14 +123,13 @@ async function main() {
     assert(mock.slash.some((command) => command.name === 'yume'), '没有注册 /yume');
   });
 
-  await step('菜单进入大厅，再从服务台打开助手（<dialog> 顶层）', async () => {
+  await step('新卡首次点菜单直接打开助手（<dialog> 顶层）', async () => {
     assert($('#reader-ii-menu').textContent.trim() === 'Reader-II', '菜单名称不对');
     assert(document.querySelectorAll('#extensionsMenu [id^="reader-ii"]').length === 1, '扩展菜单有重复的 Reader-II 入口');
     $('#reader-ii-menu').click();
-    await until(() => $('#dlb-overlay'), '大厅', 20000);
-    await window.ReaderII.lobby.open('eggs');
-    (await until(() => $('[data-dlb="eggagent"]'), '服务台对话入口')).click();
-    const overlay = await until(() => $('#reader-agent-overlay'), '面板');
+    const overlay = await until(() => $('#reader-agent-overlay')?.open && $('#reader-agent-overlay'), '面板');
+    assert(!$('#dlb-overlay'), '新卡默认关闭时不应打开大厅');
+    assert(!window.ReaderII.lobby.isEnabled(), '打开助手不应自动启用卡');
     assert(overlay.open, '面板没有处于打开状态');
     assert($('#ra-text') && $('#ra-send'), '缺少输入框或发送按钮');
     const rect = overlay.getBoundingClientRect();
@@ -1010,7 +1010,7 @@ if (params.has('director-golden')) (async () => {
     const html = Array.from(document.querySelectorAll('[data-pane="director"] .ra-card[id^="rd-"]'), node => node.outerHTML).join('');
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(html));
     const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
-    assert(digest === '10d164a3e8b3fcecaa73a80fbe1dcfe01f7a3296a404188dc6d8b9461348abff', digest);
+    assert(digest === '8468af3c81f19b9f4f7ddcf7cdadc3bbfb3f166cd762af6737e89139d9087867', digest);
   });
   document.title = report().length ? 'SMOKE FAIL 1/1' : 'SMOKE PASS 1/1';
 })();

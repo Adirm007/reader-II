@@ -94,7 +94,8 @@ function createWorld(options = {}) {
     written: [],
     saves: 0,
   };
-  const card = { name: '测试卡', avatar: 'test.png', data: { extensions: options.enabled === undefined ? {} : { reader_ii: { enabled: options.enabled } } } };
+  const enabledOpt = Object.hasOwn(options, 'enabled') ? options.enabled : true;
+  const card = { name: '测试卡', avatar: 'test.png', data: { extensions: enabledOpt === undefined ? {} : { reader_ii: { enabled: enabledOpt } } } };
   const tavernContext = {
     get chatMetadata() { return world.chatMetadata; },
     saveMetadata() {},
@@ -679,10 +680,11 @@ test('聊天标记：启用了 Reader 的聊天里有 reader_ii_runtime；已有
 
 /* ---------- 4.1：扩展对所有聊天都加载，Reader 只在启用了它的角色卡上工作 ---------- */
 
-test('按卡启用：没启用的聊天里什么都不建、不注入、不记账；启用后当场生效，写进角色卡的扩展字段', async () => {
-  const world = createWorld({ enabled: false, mvuData: { stat_data: { 生命: 10 } }, chatVariables: { 宿主: 1 } });
+test('按卡启用：新卡默认停用且什么都不建、不注入、不记账；手动启用后当场生效，写进角色卡的扩展字段', async () => {
+  const world = createWorld({ enabled: undefined, mvuData: { stat_data: { 生命: 10 } }, chatVariables: { 宿主: 1 } });
   await world.api.ready();
   assert.equal(world.api.isEnabled(), false);
+  assert.equal(world.written.length, 0, '首次进入默认停用，无需改写角色卡文件');
   assert.deepEqual(plain(world.mvuData), { stat_data: { 生命: 10 } }, '不建 READER 后备变量');
   assert.equal(world.chatMetadata.variables.reader_ii_runtime, undefined, '不留聊天标记');
   assert.deepEqual(plain(await world.api.getState()).命运点数, 0, '读到的是空的默认状态');
@@ -703,38 +705,45 @@ test('按卡启用：没启用的聊天里什么都不建、不注入、不记�
   assert.equal(await world.api.setEnabled(false), false);
   await assert.rejects(world.api.creditFp(1, 'test', 'k2'), /还没有启用/);
 
-  const used = createWorld();
+  const used = createWorld({ enabled: undefined });
   await used.api.ready();
+  assert.equal(used.api.isEnabled(), false);
+  assert.equal(used.written.length, 0, '未设置过的新卡保持默认停用，不改写角色卡文件');
+  used.card.data.extensions.reader_ii = { enabled: true };
   assert.equal(used.api.isEnabled(), true);
-  assert.equal(used.written.length, 0, '首次进入默认启用，无需改写角色卡文件');
   used.card.data.extensions.reader_ii = { enabled: false };
   assert.equal(used.api.isEnabled(), false);
 
-  /* 群聊与没有角色卡时记在聊天元数据里。 */
-  const group = createWorld({ enabled: false });
+  /* 群聊与没有角色卡时默认停用，开启后记在聊天元数据里。 */
+  const group = createWorld({ enabled: undefined });
   group.context.groupId = 'g1';
+  assert.equal(group.api.isEnabled(), false);
   await group.api.setEnabled(true);
   assert.equal(group.chatMetadata.reader_ii_enabled, true);
   assert.equal(group.written.length, 0);
   assert.equal(group.api.isEnabled(), true);
 });
 
-test('空聊天中有卡就可启用，停用在同卡另一个存档也生效，欢迎页保持无卡', async () => {
-  const world = createWorld({ native: true, chat: [] });
+test('空聊天中有卡默认停用，手动启用在同卡另一个存档也生效，欢迎页保持无卡', async () => {
+  const world = createWorld({ native: true, chat: [], enabled: undefined });
   await world.api.ready();
   assert.equal(world.api.hasChat(), true);
-  assert.equal(world.api.isEnabled(), true);
+  assert.equal(world.api.isEnabled(), false);
   delete world.context.writeExtensionField;
-  await world.api.setEnabled(false);
+  await world.api.setEnabled(true);
   world.context.getCurrentChatId = () => 'another';
   world.chatMetadata = { variables: {} };
-  assert.equal(world.api.isEnabled(), false);
-  await world.api.setEnabled(true);
   assert.equal(world.api.isEnabled(), true);
+  await world.api.setEnabled(false);
+  assert.equal(world.api.isEnabled(), false);
   delete world.context.saveSettingsDebounced;
   delete world.context.extensionSettings;
   world.card.data.extensions.reader_ii = { enabled: true };
   assert.equal(await world.api.setEnabled(false), false, '仅能写聊天元数据时也能停用');
+  world.card.data.extensions = {};
+  world.chatMetadata = { variables: {} };
+  assert.equal(world.api.isEnabled(), false, '无字段的新卡在仅支持聊天元数据的宿主上仍默认停用');
+  assert.equal(await world.api.setEnabled(true), true, '仅能写聊天元数据时也能启用');
   world.context.chat.push({ mes: '欢迎' });
   for (const missing of [undefined, '', -1, '-1']) {
     world.context.characterId = missing;

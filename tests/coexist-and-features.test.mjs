@@ -19,6 +19,7 @@ function createCoexistWorld({
   statData = {},
   messages = [],
   mvuEvents = null,
+  enabled = true,
 } = {}) {
   const listeners = new Map();
   const docListeners = new Map();
@@ -85,7 +86,7 @@ function createCoexistWorld({
     },
   };
   const chatMetadata = { variables: structuredClone(chatVariables) };
-  const card = { name: '命定之诗', avatar: 'destiny.png', data: { extensions: {} } };
+  const card = { name: '命定之诗', avatar: 'destiny.png', data: { extensions: typeof enabled === 'boolean' ? { reader_ii: { enabled } } : {} } };
   const tavernContext = {
     chat,
     chatMetadata,
@@ -425,4 +426,24 @@ test('reader-II agent extra personality preserves literal $& and $\' without dup
 
   world.host.__ReaderIICore.dispose();
   await world.host.ReaderII.dispose();
+});
+
+test('new card defaults to disabled in full bundle: no story prompt injection until explicitly enabled', async () => {
+  const world = createCoexistWorld({
+    nativeReaderRuntime: false,
+    enabled: null,
+    chatVariables: {},
+    statData: {},
+  });
+  const core = world.host.__ReaderIICore;
+  const api = world.host.ReaderII;
+  assert.equal(core.isEnabled(), false, 'new card without reader_ii flag must default to disabled');
+  assert.equal(api.lobby.isEnabled(), false, 'lobby.isEnabled() reflects default-off state');
+  const rendered = await core.prompt.render('normal');
+  assert.deepEqual(JSON.parse(JSON.stringify(rendered)), { core: '', rules: '', list: '' });
+  assert.equal(await api.lobby.enable(), true, 'manual enable turns Reader-II on');
+  assert.equal(core.isEnabled(), true);
+
+  core.dispose();
+  await api.dispose();
 });
