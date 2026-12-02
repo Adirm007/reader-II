@@ -174,12 +174,12 @@
       "sha256": "411f010ae493060414baaada7c29556dc34351c584b7628302c5a83aca419014"
     },
     "worldbook/notes.txt": {
-      "bytes": 3045,
-      "sha256": "48a89b754a3f57cc2a7fed7a09c38a6cdb1396a11dd99766964cd62758854fb4"
+      "bytes": 3257,
+      "sha256": "0cade98e6f35bee7790896f66ccd6513395f11b41a07a8c59982d3452c19a2a3"
     },
     "worldbook/读者核心本体.txt": {
-      "bytes": 339126,
-      "sha256": "a0173739ab0932a783e6f9f3326f0731d3f95920287a6fa35f07247dd6f0a94d"
+      "bytes": 338349,
+      "sha256": "52e5554c6ea2d705f9eb37c55d2f554cf037a076ce8eab517d8ea72838827f51"
     }
   }
 }

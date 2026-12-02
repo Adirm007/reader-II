@@ -29,7 +29,7 @@ export function promptsModule(templates) {
   const themeOutfits = templates.core.match(/let _dream_theme_outfits = (\{[\s\S]*?\n\});/);
   if (appearanceEnd < 0 || !themeOutfits) throw new Error('读者核心里找不到主题装扮或外貌段落');
   const outfits = JSON.parse(themeOutfits[1]);
-  // 上游三个主题（含咖啡馆）共用同一张装扮表，主形象与 IF 形象都从这里取：七套少女、五套十八岁左右的大姐姐。
+  // 上游三个主题（含咖啡馆）共用同一张装扮表，主形象与 IF 形象都从这里取：七套娇小纤细身材、五套高挑修长且上围丰满身材。
   // 每个主题都要有同样的 12 套，正文与夜梦助手（modules.readerOutfit）读的是同一份原文。
   const outfitIds = Object.keys(outfits.cafe || {});
   if (outfitIds.length !== 12) throw new Error('读者核心的装扮表应有咖啡馆 12 套');

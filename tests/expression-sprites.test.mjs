@@ -1,5 +1,5 @@
 // 表情差分（上游 reader docs/expression-sprites-plan.md）：来信 <dream=序号> 的显示钩子、内置正则与旧内置正则的升级、
-// 三主题十二套 readerOutfit（五套十八岁左右的大姐姐、七套十三到十五岁的少女）、正文提示词里按人格与黑幕阶段注入的序号表。
+// 三主题十二套 readerOutfit（五套高挑修长且上围丰满、七套娇小纤细，均不含年龄化描述）、正文提示词里按人格与黑幕阶段注入的序号表。
 // 插槽 data-reader-dream-expr 透传到轻信根节点、大厅末信同步在 tests/shell.test.mjs（真 Chrome）里。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,7 +17,7 @@ const OLD_BUILTIN = '/<dream>「?((?:[^<]|<(?!dream\\b|\\/dream>))*?)」?<\\/dre
 const BUILTIN_DREAM_ID = '6f1d9c3e-8a24-4b70-b5e7-3c9a0d4f2e86';
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const ALL_IDS = range(1, 47);
-const ADULT = ['western_short', 'black_knit', 'white_mohair', 'cold_look', 'jacket_work'];
+const TALL = ['western_short', 'black_knit', 'white_mohair', 'cold_look', 'jacket_work'];
 
 function modules(files) {
   const ctx = vm.createContext({ console, setTimeout, clearTimeout });
@@ -93,7 +93,7 @@ test('旧版扩展放进全局正则的内置来信正则：没改过的就地�
   } finally { h.runtime.dispose(); }
 });
 
-test('readerOutfit：三主题十二套取自上游同一张装扮表；五套大姐姐是十八岁左右，七套少女是十三到十五岁', () => {
+test('readerOutfit：三主题十二套取自上游同一张装扮表；仅描述身材、不含年龄化描述（五套高挑丰满，七套娇小纤细）', () => {
   const { m } = modules([PROMPTS_MODULE]);
   const upstream = JSON.parse(read('upstream/reader/worldbook/读者核心本体.txt').match(/let _dream_theme_outfits = (\{[\s\S]*?\n\});/)[1]);
   for (const theme of ['cafe', 'summer', 'ink']) {
@@ -102,10 +102,11 @@ test('readerOutfit：三主题十二套取自上游同一张装扮表；五套�
       const outfit = m.readerOutfit(theme, id);
       assert.equal(outfit.key, `outfit:${theme}:${id}`);
       assert.equal(outfit.defaultPrompt, text, `${theme}/${id}`);
-      if (ADULT.includes(id)) {
-        assert.match(text, /十八岁左右、高挑修长、上围(?:极为)?丰满/, `${theme}/${id}`);
-        assert.doesNotMatch(text, /少女|娇小|成熟|熟女|少妇|熟妇|御姐|风韵/, `${theme}/${id}`);
-      } else assert.ok(text.endsWith('十三到十五岁的娇小少女'), `${theme}/${id}`);
+      assert.doesNotMatch(text, /岁|年龄|年纪|少女|大姐姐|青春|成熟|熟女|少妇|熟妇|御姐|风韵|幼|童/, `${theme}/${id}`);
+      if (TALL.includes(id)) {
+        assert.match(text, /身材高挑修长、上围(?:极为)?丰满/, `${theme}/${id}`);
+        assert.doesNotMatch(text, /娇小/, `${theme}/${id}`);
+      } else assert.ok(text.endsWith('身材娇小纤细'), `${theme}/${id}`);
     }
   }
   assert.equal(m.readerOutfit('cafe', 'victoria2').key, 'outfit:cafe:victoria1');
@@ -133,7 +134,7 @@ test('正文提示词全人格与黑幕各阶段共用精简 1–47 序号表；
   const target = { 同伴: { 好感度: 80, 生命值: { 当前: 5 } } };
   const cases = [
     ['读者', { dream_persona: 'reader' }, stat(), ALL_IDS],
-    ['读者 · 大姐姐形象', { dream_persona: 'reader', dream_appearance: 'white_mohair' }, stat(), ALL_IDS],
+    ['读者 · 高挑丰满形象', { dream_persona: 'reader', dream_appearance: 'white_mohair' }, stat(), ALL_IDS],
     ['心爱的少女', { dream_persona: 'shoujo' }, stat(), ALL_IDS],
     ['开朗的少女', { dream_persona: 'genki', dream_appearance: 'jacket_work' }, stat(), ALL_IDS],
     ['怪人', { dream_persona: 'weirdo' }, stat(), ALL_IDS],
