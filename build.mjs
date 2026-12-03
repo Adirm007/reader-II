@@ -23,6 +23,7 @@ import { transformUpstream, jsLiteral, loadGenericTemplate } from './build/contr
 import { assertNoMacro } from './build/lib.mjs';
 import { companionZip } from './build/companion-zip.mjs';
 import { promptTemplates, promptsModule, PROMPTS_MODULE } from './build/prompts.mjs';
+import { REVIVE_EVENT } from './build/worldbook.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const read = (file) => readFileSync(join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
@@ -33,7 +34,9 @@ export { PROMPTS_MODULE };
 export const DEFAULTS_MODULE = 'reader-defaults';
 /* 表情差分目录（上游 source/expr-catalog.js 原样包进来）：壳按序号找大厅立绘、提示词与显示钩子共用一条来信正则。 */
 export const EXPR_MODULE = 'reader-expr';
-const GENERATED_MODULES = new Set([ASSETS_MODULE, PROMPTS_MODULE, DEFAULTS_MODULE, EXPR_MODULE]);
+/* 新单人格黑幕的定稿文案与四份后台提示词（kuromaku/），src/kuromaku-copy.js 读它。 */
+export const KUROMAKU_MODULE = 'reader-kuromaku-text';
+const GENERATED_MODULES = new Set([ASSETS_MODULE, PROMPTS_MODULE, DEFAULTS_MODULE, EXPR_MODULE, KUROMAKU_MODULE]);
 
 /* 顺序即依赖顺序：后面的模块在加载期会用到前面的。 */
 export const CORE_MODULES = [
@@ -44,7 +47,7 @@ export const CORE_MODULES = [
   'src/reader-semantic-codec.js', 'src/reader-semantic-router.js', 'src/reader-character-scan.js',
   'src/reader-adaptation-llm.js', 'src/reader-event-parser.js', 'src/reader-ui-bridge.js', 'src/reader-auto-adapt.js', 'src/reader-lwb-host.js',
   /* 读者界面与提示词 */
-  EXPR_MODULE, ASSETS_MODULE, PROMPTS_MODULE, 'src/reader-shell.js', 'src/reader-prompt-placement.js', 'src/reader-prompt.js', 'src/reader-core.js',
+  EXPR_MODULE, ASSETS_MODULE, PROMPTS_MODULE, KUROMAKU_MODULE, 'src/kuromaku-copy.js', 'src/reader-shell.js', 'src/reader-prompt-placement.js', 'src/reader-prompt.js', 'src/reader-core.js',
 ];
 export const AGENT_MODULES = [
   'src/reader-memory.js',
@@ -56,7 +59,8 @@ export const AGENT_MODULES = [
   'src/agent/skill-copy.js', 'src/agent/skill-expr.js', 'src/agent/skill-schema.js',
   'src/agent/skill-packages.js', 'src/agent/skill-events.js', 'src/agent/skill-scheduler.js', 'src/agent/skill-steps.js', 'src/agent/skill-runtime.js', 'src/agent/skill-entries.js',
   'src/agent/ui-theme.js', 'src/agent/ui-net.js', 'src/agent/ui-connectors.js', 'src/agent/ui-models.js', 'src/agent/ui-guide.js',
-  'src/agent/ui-float.js', 'src/agent/ui-controls.js', 'src/agent/ui-director.js', 'src/agent/ui-skills.js', 'src/agent/ui.js', 'src/agent/boot.js',
+  'src/agent/ui-float.js', 'src/agent/ui-controls.js', 'src/agent/ui-director.js', 'src/agent/ui-skills.js', 'src/agent/ui.js',
+  'src/agent/kuromaku.js', 'src/agent/ui-kuromaku.js', 'src/agent/boot.js',
 ];
 export const EXT_MODULES = [...CORE_MODULES, ...AGENT_MODULES];
 
@@ -146,6 +150,55 @@ export function exprModule() {
   ].join('\n');
 }
 
+/* ---------- 新单人格黑幕的文案（reader-kuromaku-text） ---------- */
+export const KUROMAKU_PROMPTS = ['planner', 'patrol', 'declaration_judge', 'instant_gate'];
+/* kuromaku/文案.txt：「@@ 键名」起一段到下一个「@@ 」为止，段首段尾空行不算；第一个「@@ 」之前以「# 」开头的是注释。 */
+export function parseKuromakuText(source) {
+  const sections = {};
+  let key = null, buffer = [];
+  const flush = () => {
+    if (key === null) return;
+    while (buffer.length && !buffer[0].trim()) buffer.shift();
+    while (buffer.length && !buffer[buffer.length - 1].trim()) buffer.pop();
+    if (Object.prototype.hasOwnProperty.call(sections, key)) throw new Error('kuromaku/文案.txt 段名重复：' + key);
+    sections[key] = buffer.join('\n');
+  };
+  for (const line of source.split('\n')) {
+    const head = /^@@ (\S+)\s*$/.exec(line);
+    if (head) { flush(); key = head[1]; buffer = []; continue; }
+    if (key === null) { if (line.trim() && !line.startsWith('# ')) throw new Error('kuromaku/文案.txt 第一个段名之前只能是注释：' + line); continue; }
+    buffer.push(line);
+  }
+  flush();
+  return sections;
+}
+let kuromakuCode = null;
+export function kuromakuModule() {
+  if (kuromakuCode) return kuromakuCode;
+  const value = {
+    sections: parseKuromakuText(read('kuromaku/文案.txt')),
+    prompts: Object.fromEntries(KUROMAKU_PROMPTS.map((name) => [name, read(`kuromaku/prompts/${name}.md`)])),
+    reviveEvent: REVIVE_EVENT('kuromaku'),
+  };
+  for (const [name, body] of Object.entries(value.prompts)) {
+    if (/\{\{|<%/.test(body)) throw new Error(`kuromaku/prompts/${name}.md 不能含酒馆宏或 EJS`);
+  }
+  const code = [
+    '(function (root) {',
+    "  'use strict';",
+    '  /* 构建生成（node build.mjs），不要手改：新单人格黑幕的定稿文案与后台提示词。源头是 kuromaku/文案.txt 与 kuromaku/prompts/*.md。 */',
+    '  var modules = root.__ReaderIIModules = root.__ReaderIIModules || {};',
+    '  modules.KUROMAKU_TEXT = ' + jsLiteral(value) + ';',
+    "})(typeof globalThis !== 'undefined' ? globalThis : window);",
+  ].join('\n');
+  /* 读回来逐字核对：转义出了岔子就在这里拦住。 */
+  const sandbox = vm.createContext({});
+  vm.runInContext(syntax(code, KUROMAKU_MODULE), sandbox);
+  if (JSON.stringify(sandbox.__ReaderIIModules.KUROMAKU_TEXT) !== JSON.stringify(value)) throw new Error('黑幕文案内联之后与源文件不一致');
+  kuromakuCode = code;
+  return code;
+}
+
 /* ---------- 随包默认资料（reader-defaults） ---------- */
 
 /*
@@ -224,7 +277,7 @@ export function generatedModules(version = JSON.parse(read('manifest.json')).ver
   const prompts = promptTemplates({ version });
   const value = {
     assets, packed, prompts,
-    code: { [ASSETS_MODULE]: assetsModule(packed, version), [PROMPTS_MODULE]: promptsModule(prompts.templates), [DEFAULTS_MODULE]: defaultsModule(), [EXPR_MODULE]: exprModule() },
+    code: { [ASSETS_MODULE]: assetsModule(packed, version), [PROMPTS_MODULE]: promptsModule(prompts.templates), [DEFAULTS_MODULE]: defaultsModule(), [EXPR_MODULE]: exprModule(), [KUROMAKU_MODULE]: kuromakuModule() },
   };
   generatedCache.set(version, value);
   return value;
@@ -239,6 +292,7 @@ export function bundle(files, generated) {
       if (generated && typeof generated[file] === 'string') source = generated[file];
       else if (file === DEFAULTS_MODULE) source = defaultsModule();
       else if (file === EXPR_MODULE) source = exprModule();
+      else if (file === KUROMAKU_MODULE) source = kuromakuModule();
       else { code = code || generatedModules().code; source = code[file]; }
     } else source = read(file);
     syntax(source, file);

@@ -277,6 +277,15 @@
         var current = profile(id);
         return current && current.appearance && current.appearance.prompt;
       };
+      /* 新单人格黑幕：模板经它取当前阶段的定稿文案（kuromaku-copy.js），阶段由黑幕运行时给；没有运行时就是面具期。 */
+      bridge.readerKuromaku = {
+        view: function (o) {
+          var copy = modules.kuromakuCopy;
+          if (!copy) return null;
+          o = o || {};
+          return copy.view(copy.phase(generationType), { place: o.place, address: o.address, letterLimitOff: o.letterLimitOff === true, exprOn: o.exprOn !== false, generic: true });
+        }
+      };
       var ctx = context();
       /* 顺序同原世界书：核心在前（它会写「系统名」等聊天变量），再是更新规则与变量列表。 */
       for (var index = 0; index < PROMPTS.length; index += 1) {

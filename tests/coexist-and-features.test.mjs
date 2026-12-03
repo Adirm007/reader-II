@@ -306,80 +306,45 @@ test('reader-II passively detects native DREAM_WORLDBOOK via WORLDINFO_ENTRIES_L
   await world.host.ReaderII.dispose();
 });
 
-test('reader-II Black Author events: kuromaku_kill (+1 once/turn), kuromaku_ending (killed removes 祝福, confessed keeps 祝福), and rollback', async () => {
+test('reader-II retires the three-persona Black Author events: kuromaku_kill / kuromaku_ending are skipped and resurrection only grants FP', async () => {
+  const blessing = { 类型: '特殊', 效果: '造成的最终伤害+45%，受到的全类型伤害-45%，经验获取+45%', 层数: 1, 剩余时间: '永久', 来源: '少女的祝福' };
   const world = createCoexistWorld({
     nativeReaderRuntime: false,
     chatVariables: { dream_persona: 'kuromaku' },
     statData: {
       READER: {
-        地点: '旅店',
-        关系列表: {},
-        任务列表: {},
-        主角: {
-          技能: { '间章:小憩': {}, 故事的主人: {} },
-          状态效果: {
-            祝福: { 类型: '特殊', 效果: '造成的最终伤害+45%，受到的全类型伤害-45%，经验获取+45%', 层数: 1, 剩余时间: '永久', 来源: '少女的祝福' },
-          },
-        },
-        命运点数: 200,
-        进度: 8,
+        地点: '旅店', 关系列表: {}, 任务列表: {},
+        主角: { 技能: { '间章:小憩': {}, 故事的主人: {} }, 状态效果: { 祝福: blessing } },
+        命运点数: 200, 进度: 8,
       },
     },
     messages: [
       { is_user: true, mes: '继续。', swipe_id: 0 },
       {
         is_user: false,
-        mes: '悲剧降临。<READER_ACTION_EVENT>{"event_id":"k1","action":"kuromaku_kill"}</READER_ACTION_EVENT><READER_ACTION_EVENT>{"event_id":"k2","action":"kuromaku_kill"}</READER_ACTION_EVENT>',
+        mes: '悲剧降临。<READER_ACTION_EVENT>{"event_id":"k1","action":"kuromaku_kill"}</READER_ACTION_EVENT><READER_ACTION_EVENT>{"event_id":"end1","action":"kuromaku_ending","ending":"killed"}</READER_ACTION_EVENT>',
         swipe_id: 0,
       },
     ],
   });
   const core = world.host.__ReaderIICore;
   await core.ready();
-
-  // Two kuromaku_kill tags in one turn only advance progress by +1
   await core.processMessageEvents(1);
   let state = await core.getState();
-  assert.equal(state.进度, 9, 'progress increments only +1 per kill turn');
-  assert.equal(state.黑幕已点杀, true, '黑幕已点杀 marked true');
+  assert.equal(state.进度, 8, 'kill events no longer advance progress');
+  assert.equal(state.黑幕已点杀, undefined);
+  assert.equal(state.黑幕结局, undefined, 'ending events are not settled');
+  assert.deepEqual(JSON.parse(JSON.stringify(state.主角.状态效果.祝福)), blessing, 'ending events no longer touch statuses');
 
-  // Edit message 1 to remove kill event -> cleanly rolls back progress & 黑幕已点杀
-  world.chat[1].mes = '改成普通回合。';
-  await core.processMessageEvents(1);
-  state = await core.getState();
-  assert.equal(state.进度, 8, 'rollback restores progress to 8');
-  assert.equal(state.黑幕已点杀, undefined, 'rollback restores 黑幕已点杀');
-
-  // Re-apply kill to reach 9, then apply killed ending -> removes 祝福!
-  world.chat[1].mes = '点杀。<READER_ACTION_EVENT>{"event_id":"k3","action":"kuromaku_kill"}</READER_ACTION_EVENT>';
-  await core.processMessageEvents(1);
-  world.chat.push({
-    is_user: false,
-    mes: '「是啊，就是会这样嘛…」<READER_ACTION_EVENT>{"event_id":"end1","action":"kuromaku_ending","ending":"killed"}</READER_ACTION_EVENT>',
-    swipe_id: 0,
-  });
-  await core.processMessageEvents(2);
-  state = await core.getState();
-  assert.equal(state.黑幕结局, 'killed');
-  assert.equal(state.主角.状态效果.祝福, undefined, 'killed ending removes 祝福 status');
-
-  // After killed ending, resurrection grants +200FP without advancing 进度
   world.chat.push({
     is_user: false,
     mes: '复活。<READER_FP_EVENT>{"event_id":"rev1","source":"reader_owned","category":"resurrection","persona":"kuromaku","evidence":"复活"}</READER_FP_EVENT>',
     swipe_id: 0,
   });
-  await core.processMessageEvents(3);
-  state = await core.getState();
-  assert.equal(state.命运点数, 400);
-  assert.equal(state.进度, 9, 'resurrection after ending does not advance 进度');
-
-  // Edit message 2 from killed to confessed -> rolls back killed (restoring 祝福!) and sets confessed!
-  world.chat[2].mes = '折断匕首。<READER_ACTION_EVENT>{"event_id":"end2","action":"kuromaku_ending","ending":"confessed"}</READER_ACTION_EVENT>';
   await core.processMessageEvents(2);
   state = await core.getState();
-  assert.equal(state.黑幕结局, 'confessed');
-  assert.ok(state.主角.状态效果.祝福, 'rolling back killed ending restores 祝福 and confessed keeps it');
+  assert.equal(state.命运点数, 400, 'resurrection still grants 200FP');
+  assert.equal(state.进度, 8, 'resurrection no longer advances 进度');
 
   core.dispose();
   await world.host.ReaderII.dispose();

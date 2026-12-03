@@ -37,7 +37,7 @@ export const LOCAL_KEY_SITES = Object.freeze({
   'reader-ui.js': { dream_ui_v4: 1 }, /* enabled()：ui-switch 把 localStorage 传进来 */
   'legacy-reader.js': {
     dream_render_mode: 2, /* DK，以及注入酒馆主文档的悬浮心跳脚本里直接读的一处 */
-    dream_auto_unseal: 1, dream_ui_v4: 1, dream_letter_unfold: 1,
+    dream_auto_unseal: 1, dream_ui_v4: 2, dream_letter_unfold: 1,
     dream_font: 1, dream_font_size: 1, dream_summer_radio_pos: 1,
     dream_albums: 2, dream_playlist: 1, dream_current_album: 2, dream_play_mode: 1,
     dream_independent_api_v1: 1, dream_independent_api_v2: 1, dream_independent_api_models_v1: 1,

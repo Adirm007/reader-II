@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { EXT_MODULES, CORE_MODULES, AGENT_MODULES, ASSETS_MODULE, PROMPTS_MODULE, generatedModules, extBundle, releaseManifest, textHash } from '../build.mjs';
+import { EXT_MODULES, CORE_MODULES, AGENT_MODULES, ASSETS_MODULE, PROMPTS_MODULE, KUROMAKU_MODULE, generatedModules, extBundle, releaseManifest, textHash } from '../build.mjs';
 import { companionZip } from '../build/companion-zip.mjs';
 import { renderEjs } from '../build/worldbook.mjs';
 
@@ -85,7 +85,7 @@ test('扩展按依赖顺序打包，发布清单分别校验扩展文本与伴�
 });
 
 function promptHost({ local = {}, stat = {}, formatter = false, kit = {}, resolve = () => null } = {}) {
-  const { m } = modules([PROMPTS_MODULE, 'src/reader-prompt-placement.js', 'src/reader-prompt.js']);
+  const { m } = modules([PROMPTS_MODULE, KUROMAKU_MODULE, 'src/kuromaku-copy.js', 'src/reader-prompt-placement.js', 'src/reader-prompt.js']);
   const calls = [], hooks = [], errors = [];
   const ctx = {
     chatMetadata: { variables: structuredClone(local) }, extensionSettings: { regex: [] },
@@ -104,7 +104,7 @@ function promptHost({ local = {}, stat = {}, formatter = false, kit = {}, resolv
 }
 
 // 与 worldbook.test.mjs 的 host() 同一语义，独立执行 EJS 解释器作参照。
-function referenceHost(local, stat) {
+function referenceHost(local, stat, copy) {
   const chat = structuredClone(local), cache = { ...structuredClone(local), stat_data: structuredClone(stat) };
   const get = (obj, key) => String(key).split('.').reduce((v, k) => v == null ? undefined : v[k], obj);
   return {
@@ -112,6 +112,7 @@ function referenceHost(local, stat) {
     getLocalVar(key, opts = {}) { const v = get(chat, key); return v === undefined ? opts.defaults : v; },
     setLocalVar(key, value) { for (const obj of [chat, cache]) { const keys = key.split('.'); let p = obj; for (const k of keys.slice(0, -1)) p = p[k] ||= {}; p[keys.at(-1)] = structuredClone(value); } return value; },
     getChatMessage: (_index, role) => role === 'assistant' ? '欢迎回到旧书店。' : '夜梦，继续。',
+    readerKuromaku: { view: (o = {}) => copy.view('masked', { ...o, generic: true }) },
     matchChatMessages(patterns, opts = {}) { const text = opts.role === 'assistant' ? '欢迎回到旧书店。' : '夜梦，继续。'; return (Array.isArray(patterns) ? patterns : [patterns]).some((p) => p instanceof RegExp ? p.test(text) : text.includes(String(p))); },
   };
 }
@@ -121,7 +122,7 @@ for (const persona of ['reader', 'kuromaku']) test(`三份编译模板经真实�
   const stat = { READER: { 地点: '旧书店', 进度: 3, 命运点数: 120, 关系列表: {}, 任务列表: {}, 主角: { 技能: { 故事的主人: {} }, 状态效果: {} } } };
   const h = promptHost({ local, stat });
   try {
-    const actual = await h.runtime.inject(), reference = referenceHost(local, stat);
+    const actual = await h.runtime.inject(), reference = referenceHost(local, stat, h.m.kuromakuCopy);
     for (const name of ['core', 'rules', 'list']) {
       const expected = String(await renderEjs(generated.prompts.templates[name], reference)).replace(/\n{3,}/g, '\n\n').trim();
       assert.ok(expected.length > 0, name);
@@ -224,7 +225,7 @@ test('没有 MessageFormatter 时安装两条内置正则且不重复，能隐�
 });
 
 test('标准 messageFormatter 挂载生效并补刷已渲染的首屏未处理楼层，且兼容旧大写属性名', () => {
-  const { m } = modules([PROMPTS_MODULE, 'src/reader-prompt-placement.js', 'src/reader-prompt.js']);
+  const { m } = modules([PROMPTS_MODULE, KUROMAKU_MODULE, 'src/kuromaku-copy.js', 'src/reader-prompt-placement.js', 'src/reader-prompt.js']);
   const hooks = [], refreshed = [];
   const makeNode = (id, { hasSlot = false, text = '' } = {}) => ({
     getAttribute: (name) => name === 'mesid' ? String(id) : null,

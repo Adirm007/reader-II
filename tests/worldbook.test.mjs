@@ -8,13 +8,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import * as W from '../build/worldbook.mjs';
+import { kuromakuModule } from '../build.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const built = W.buildWorldbook({ version: 'test' });
 const entries = Object.values(built.json.entries);
 const content = (name) => entries.find((entry) => entry.comment === W.ENTRY_NAMES[name]).content;
 const core = content('core');
+/* 新单人格黑幕的文案层（构建生成的 reader-kuromaku-text + src/kuromaku-copy.js），给模板的 readerKuromaku 局部变量用。 */
+const kuroCopy = (() => {
+  const ctx = vm.createContext({});
+  vm.runInContext(kuromakuModule(), ctx);
+  vm.runInContext(fs.readFileSync(path.join(root, 'src/kuromaku-copy.js'), 'utf8'), ctx);
+  return ctx.__ReaderIIModules.kuromakuCopy;
+})();
 
 let engine = { name: '小 EJS 解释器', render: W.renderEjs };
 if (process.env.READER_II_EJS) {
@@ -24,7 +33,7 @@ if (process.env.READER_II_EJS) {
 console.log(`世界书渲染引擎：${engine.name}`);
 
 /* 最小的提示词模板宿主：getvar 读「聊天变量 + 楼层变量」的合并缓存，getLocalVar 读聊天变量，setLocalVar 两边都写（同 ST-Prompt-Template）。 */
-function host({ local = {}, stat = {}, user = '继续。', assistant = '' } = {}) {
+function host({ local = {}, stat = {}, user = '继续。', assistant = '', kuromaku = 'masked' } = {}) {
   const chatVars = structuredClone(local);
   const messageVars = { stat_data: structuredClone(stat) };
   let cache = {};
@@ -48,6 +57,7 @@ function host({ local = {}, stat = {}, user = '继续。', assistant = '' } = {}
       const text = options.role === 'assistant' ? assistant : user;
       return (Array.isArray(patterns) ? patterns : [patterns]).some((p) => (p instanceof RegExp ? p.test(text) : text.includes(String(p))));
     },
+    readerKuromaku: { view: (o = {}) => kuroCopy.view(kuromaku, { ...o, generic: true }) },
   };
   return {
     chatVars,
@@ -93,12 +103,12 @@ test('JSON：四个条目，字段与 v3.3 的世界书相同；能往返；EJS 
 
 test('核心：取上游人格与机制部分；不读 MVU 路径、不带书海与多核心管理；保留黑幕完整机制、附加设定、主题与称呼', () => {
   assert.ok(built.upstreamLines >= 1900, String(built.upstreamLines));
-  assert.equal(built.upstreamVersion, '2026.12.03.1');
-  assert.ok(core.startsWith('<%_ /* READER_II_WORLDBOOK core vtest · 上游 reader-core v2026.12.03.1 */_%>\n'));
-  for (const token of ['getMessageVar(', 'setMessageVar(', 'dream_black_author_prompt', 'DREAM_WORLDBOOK', '"op":', '99999', '书海', 'dream_core_manager']) {
+  assert.equal(built.upstreamVersion, '2026.12.03.2');
+  assert.ok(core.startsWith('<%_ /* READER_II_WORLDBOOK core vtest · 上游 reader-core v2026.12.03.2 */_%>\n'));
+  for (const token of ['getMessageVar(', 'setMessageVar(', 'dream_black_author_prompt', 'DREAM_WORLDBOOK', '"op":', '99999', '书海', 'dream_core_manager', '哀怜的少女', '黑之作家', 'kuromaku_kill', 'kuromaku_ending', 'globalThis.__ReaderIIKuromaku;']) {
     assert.ok(!core.includes(token), token);
   }
-  for (const token of ["getLocalVar('dream_letter_limit')", "getLocalVar('dream_user_address')", "getLocalVar('dream_extra_settings')", '_dream_theme_place', "'海滨咖啡馆'", "'茶楼'", '消耗9999 FP', '"action":"theme_write"', '"action":"tone_apply"', '"action":"entity_manifest"', 'kuromaku_kill', 'kuromaku_ending', "_reader_get('进度', 0)"]) {
+  for (const token of ["getLocalVar('dream_letter_limit')", "getLocalVar('dream_user_address')", "getLocalVar('dream_extra_settings')", '_dream_theme_place', "'海滨咖啡馆'", "'茶楼'", '消耗9999 FP', '"action":"theme_write"', '"action":"tone_apply"', '"action":"entity_manifest"', 'readerKuromaku', '_dream_kuro.definition', '_dream_kuro.ifBlock']) {
     assert.ok(core.includes(token), token);
   }
   /* 上游三个主题（含咖啡馆）共用一张装扮表；主形象与 IF 形象都从表里取，不再各写一遍咖啡馆的 EJS 分支。 */
@@ -125,77 +135,41 @@ test('读者人格：咖啡馆、复活事件、当前 FP 与结算协议、默�
   assert.doesNotMatch(out, /黑之作家|本轮名单|读者资料未就绪|本轮必须为<user>添加/);
 });
 
-test('黑幕人格完整五态：常规哀怜 / 达标点杀 / 进度9且已点杀触发诅咒与一次性CG / 刺穿清除祝福 / 折断告白保留祝福', async () => {
+test('黑幕人格（通用版）：新单人格黑幕四阶段原位输出定义 / 人设 / 书信风格 / 范例 / 复活事件；旧三人格整套下线', async () => {
   const local = { dream_persona: 'kuromaku' };
-  // 1. 普通哀怜（无合格目标、未达诅咒）：祝福每点进度 5%，封顶 9（45%）
-  const ordinary = await host({ local, stat: reader({ 进度: 3 }) }).render();
-  for (const token of ['<哀怜的少女>', '哀怜的少女:', '世界外的不明存在', '"persona":"kuromaku"', '【少女的祝福状态维护】', '造成的最终伤害+15%，受到的全类型伤害-15%，经验获取+15%']) {
-    assert.ok(ordinary.includes(token), token);
+  const masked = await host({ local, kuromaku: 'masked', stat: reader() }).render();
+  for (const token of ['<温柔的少女>', '</温柔的少女>', '温柔的少女:\n  定义: 温柔的少女是世界外的不明存在', '核心概念: "温柔的少女"是远在某处的不明存在',
+    '书信风格: 书面语为主，使用敬语，措辞温润优雅。称呼<user>为"作家先生"或"作家小姐"', '"persona":"kuromaku"', '每次实际复活获得200fp奖励；实际发生此次复活时',
+    '<dream=2>今天的篇章读来真令人舒心呢', '非面对面交流时，一天只会主动给<user>发一封信件']) assert.ok(masked.includes(token), token);
+  for (const word of ['黑幕', '棋盘', '棋局', '胜点', '面具', '伪装', '哀怜', '黑之作家', '本轮名单', '少女的祝福', 'kuromaku_kill']) assert.ok(!masked.includes(word), word);
+
+  const unmasked = await host({ local, kuromaku: 'unmasked', stat: reader() }).render();
+  for (const token of ['<黑幕>', '黑幕:\n  定义: 黑幕是世界外的不明存在，名为九十九夜梦', '  核心法则:', '公开博弈与胜点:', '书信风格: 华丽雅致的书面语',
+    '「请安心吧，直到你的心屈服之前，要多少盘都可以重开哦。」', '<dream=21>晚安，我亲爱的对手。', '推开咖啡馆之门时']) assert.ok(unmasked.includes(token), token);
+  const submitted = await host({ local, kuromaku: 'submitted', stat: reader() }).render();
+  for (const token of ['黑幕:\n  定义: 世界外的不明存在，名为九十九夜梦。在这场漫长的对弈里', '定位: 胜出棋局的幕后棋手、<user>亲口承认的「主人」', '<dream=21>嗯？黑格尔的主奴辩证法里']) {
+    assert.ok(submitted.includes(token), token);
   }
-  assert.doesNotMatch(ordinary, /黑之作家|本轮名单|诅咒尽头|无形恶意/);
-  const blessed15 = { 类型: '特殊', 效果: '造成的最终伤害+15%，受到的全类型伤害-15%，经验获取+15%', 层数: 1, 剩余时间: '永久', 来源: '少女的祝福' };
-  assert.doesNotMatch(await host({ local, stat: reader({ 进度: 3, 主角: { 状态效果: { 祝福: blessed15 } } }) }).render(), /少女的祝福状态维护/);
-  assert.doesNotMatch(await host({ local, stat: reader({ 进度: 0 }) }).render(), /少女的祝福状态维护/);
+  const defeated = await host({ local, kuromaku: 'defeated', stat: reader() }).render();
+  for (const token of ['攒满了 50 点胜点并立下胜利宣言', '<dream=16>五十手——宛如帕斯卡赌局', '不让这场难得赢下来的旅途草草收尾']) assert.ok(defeated.includes(token), token);
 
-  // 2. 进度 9 但从未点杀：不触发诅咒
-  const notCursedYet = await host({ local, stat: reader({ 进度: 9, 黑幕已点杀: false }) }).render();
-  assert.doesNotMatch(notCursedYet, /黑之作家|诅咒尽头/);
+  /* 关掉发信限制：四个阶段的那一行都整行去掉；盛夏主题换地点。 */
+  const free = await host({ local: { ...local, dream_letter_limit: 'off', dream_visual_theme: 'summer' }, kuromaku: 'unmasked', stat: reader() }).render();
+  assert.ok(!free.includes('一天只会主动给<user>发一封信件'));
+  assert.ok(free.includes('某个海滨咖啡馆的对席间'));
 
-  // 3. 常规点杀（好感>=70，兼容无血量通用卡；死亡/崩溃角色被排除）
-  const killTurn = await host({
-    local,
-    stat: reader({
-      关系列表: {
-        存活同伴: { 好感度: 75, 状态效果: {} },
-        已故同伴: { 好感度: 90, 状态效果: { 已死亡: { 效果: '已死' } } },
-        九十九夜梦: { 好感度: 100, 状态效果: {} },
-      },
-    }),
-  }).render();
-  assert.match(killTurn, /黑之作家/);
-  assert.ok(killTurn.includes('存活同伴'));
-  assert.ok(!killTurn.includes('已故同伴'));
-  assert.match(killTurn, /"action":"kuromaku_kill"/);
+  /* IF 存在解耦：主人格是读者、开着黑幕 IF 时，IF 按本聊天的黑幕阶段呈现。 */
+  const ifLocal = { dream_persona: 'reader', dream_sub_persona_map: { kuromaku: { enabled: true, appearance: 'default' } } };
+  const ifMasked = await host({ local: ifLocal, kuromaku: 'masked', stat: reader() }).render();
+  assert.ok(ifMasked.includes('<温柔的少女>\n    IF:\n      温柔的少女:'));
+  assert.ok(!/黑幕|棋盘/.test(ifMasked));
+  const ifUnmasked = await host({ local: ifLocal, kuromaku: 'unmasked', stat: reader() }).render();
+  assert.ok(ifUnmasked.includes('<黑幕>\n    IF:\n      黑幕:') && ifUnmasked.includes('暂歇于咖啡馆角落观棋的幕后棋手'));
 
-  // 4. 进度 >= 9 且黑幕已点杀：诅咒常驻，切换第三人格；未主动寻找不出一次性CG，主动寻找出一次性CG
-  const cursedIdle = await host({ local, user: '在城里逛逛。', stat: reader({ 进度: 9, 黑幕已点杀: true }) }).render();
-  assert.match(cursedIdle, /黑之作家/);
-  assert.match(cursedIdle, /纸牌/);
-  assert.doesNotMatch(cursedIdle, /纸牌与仪式匕首/);
-  assert.match(cursedIdle, /\+45%/);
-
-  const cursedSeek = await host({ local, user: '夜梦，出来见我，我要找你当面对质。', stat: reader({ 进度: 9, 黑幕已点杀: true }) }).render();
-  assert.match(cursedSeek, /纸牌与仪式匕首/);
-  assert.match(cursedSeek, /"action":"kuromaku_ending","ending":"killed"/);
-  assert.match(cursedSeek, /"action":"kuromaku_ending","ending":"confessed"/);
-
-  // 5. 刺穿结局（killed）：永久回到纯哀怜的少女、移除祝福、复活解禁按需注入
-  const killedOut = await host({
-    local,
-    user: '继续旅途。',
-    stat: reader({
-      进度: 9, 黑幕已点杀: true, 黑幕结局: 'killed',
-      关系列表: { 存活同伴: { 好感度: 95, 状态效果: {} } },
-      主角: { 状态效果: { 祝福: { 效果: '造成的最终伤害+45%', 剩余时间: '永久', 来源: '少女的祝福' } } },
-    }),
-  }).render();
-  assert.match(killedOut, /<哀怜的少女>/);
-  assert.doesNotMatch(killedOut, /黑之作家|纸牌与仪式匕首|复活解禁/);
-  assert.match(killedOut, /移除名为“祝福”的状态效果/);
-
-  const killedRevive = await host({ local, user: '我想复活之前死去的同伴。', stat: reader({ 进度: 9, 黑幕已点杀: true, 黑幕结局: 'killed' }) }).render();
-  assert.match(killedRevive, /【复活解禁】/);
-
-  // 6. 折断结局（confessed）：保留告白后第三人格与祝福，零恶意/诅咒词，复活解禁按需注入
-  const confessedOut = await host({
-    local,
-    user: '今天休息。',
-    stat: reader({ 进度: 9, 黑幕已点杀: true, 黑幕结局: 'confessed', 关系列表: { 存活同伴: { 好感度: 95, 状态效果: {} } } }),
-  }).render();
-  assert.match(confessedOut, /黑之作家/);
-  assert.match(confessedOut, /卸下假面/);
-  assert.doesNotMatch(confessedOut, /【无形恶意】|【自然死亡】|【诅咒尽头】|纸牌与仪式匕首|复活解禁/);
-  assert.match(confessedOut, /造成的最终伤害\+45%/);
+  /* 旧档里的「少女的祝福」只提示移除一次；别的来源的祝福不动。 */
+  const old = { 效果: '造成的最终伤害+15%', 剩余时间: '永久', 来源: '少女的祝福' };
+  assert.match(await host({ local, stat: reader({ 主角: { 状态效果: { 祝福: old } } }) }).render(), /移除名为“祝福”的状态效果/);
+  assert.doesNotMatch(await host({ local, stat: reader({ 主角: { 状态效果: { 祝福: { ...old, 来源: '神殿' } } } }) }).render(), /移除名为“祝福”/);
 });
 
 test('附加设定（机制/外貌/性格）无分隔标签直接融入对应提示词，且禁书支持超过10本', async () => {

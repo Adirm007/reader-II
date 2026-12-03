@@ -1133,6 +1133,7 @@
       ? modules.createDirectorUi(env, kit, director, deps.jobs || null, { $: $, esc: esc, icon: icon, card: card }) : null;
     var skillsUi = deps && deps.skills && modules.createSkillsUi ? modules.createSkillsUi(env, deps.skills, deps.jobs, {
       $: $, esc: esc, icon: icon, card: card, models: modelUi, director: directorUi, chatKey: kit.chatKey, knowledge: deps.knowledge || null,
+      kuromaku: function () { return deps.kuromaku ? deps.kuromaku() : null; },
       download: download, pickFile: pickFile, syncFloat: syncFloat, toast: toast,
       placement: function () { showTab('settings'); gotoSection('ra-placement-card', false); }
     }) : null;
@@ -1376,13 +1377,13 @@
       if (jobFloat && typeof jobFloat.sync === 'function') { try { jobFloat.sync(); } catch (error) { /* 浮窗出错不影响窗口 */ } }
     }
 
-    function showTab(next, skillName) {
+    function showTab(next, skillName, options) {
       if (next === 'skills') next = 'director';
       tab = TABS.indexOf(next) >= 0 ? next : 'chat';
       if (!overlay) return;
       overlay.querySelectorAll('.ra-tab').forEach(function (button) { button.setAttribute('aria-selected', String(button.getAttribute('data-tab') === tab)); });
       overlay.querySelectorAll('.ra-pane').forEach(function (pane) { pane.classList.toggle('is-on', pane.getAttribute('data-pane') === tab); });
-      if (skillsUi) { if (tab === 'director') skillsUi.show(skillName); else skillsUi.hide(); }
+      if (skillsUi) { if (tab === 'director') skillsUi.show(skillName, options); else skillsUi.hide(); }
       else if (directorUi) { try { if (tab === 'director') directorUi.show(); else directorUi.hide(); } catch (error) { env.console.error('[ReaderII] 导演页渲染失败', error); } }
       else if (tab === 'director') {
         var directorPane = $('[data-pane="director"] .ra-scroll');
@@ -1563,7 +1564,7 @@
       doc.body.appendChild(overlay);
     }
 
-    function open(target, skillName) {
+    function open(target, skillName, options) {
       if (!doc || !doc.createElement) throw new Error('当前环境无法打开夜梦助手');
       var stale = doc.getElementById(OVERLAY_ID);
       if (stale && stale !== overlay) stale.remove();
@@ -1575,7 +1576,7 @@
         try { overlay.showModal(); } catch (error) { overlay.setAttribute('open', ''); }
       }
       if (!running) refreshThreads(true);
-      showTab(target || tab, target === 'director' ? 'volume-director' : skillName);
+      showTab(target || tab, target === 'director' ? 'volume-director' : skillName, options);
       syncFloat();
       /* <dialog> 打开时会把焦点给第一枚按钮（「服务台」），上面就多出一圈焦点框。对话页的焦点已经在输入框里；
          别的页（以及触屏，不该弹键盘）把焦点放在外框上，按 Tab 再进到第一个控件。 */

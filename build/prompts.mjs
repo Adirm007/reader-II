@@ -21,7 +21,7 @@ export function promptTemplates({ version = 'dev' } = {}) {
 // 生成的模块不能用严格模式：编译出的模板靠 with (locals) 取宿主函数（getvar 等）。
 export function promptsModule(templates) {
   // 正文与助手共用上游的人格和主题装扮原文。
-  const start = templates.core.indexOf("<% if (_persona_mode === 'kuromaku' && _dream_black_profile && _dream_black_ending === 'confessed') { %>");
+  const start = templates.core.indexOf("<% if (_persona_mode === 'kuromaku' && _dream_kuro) { %>\n<%- _dream_kuro.persona");
   const end = templates.core.indexOf("<%\nlet _dreamAppearance", start);
   if (start < 0 || end < 0) throw new Error('读者核心里找不到可编辑的人格段落');
   const profile = templates.core.slice(start, end);
@@ -40,23 +40,8 @@ export function promptsModule(templates) {
   }
   const theme = templates.core.match(/let _dream_theme_value =[^\n]*\n[\s\S]*?let _dream_letter_limit_re =[^\n]+/);
   if (!theme) throw new Error('读者核心里找不到主题和来信设置');
-  const personaExpr = [
-    "<%_ if (_persona_mode === 'kuromaku' && _dream_black_profile && _dream_black_ending === 'confessed') { _%>",
-    "<%- _dream_inject_persona_extra(_dream_profile_text('confessedPersona')) %>",
-    "<% if (!_dream_letter_limit_off) { %>  行为约束补充: 非面对面交流时，一天只会主动给<user>发一封信件",
-    "<% } %>",
-    "<%_ } else if (_persona_mode === 'kuromaku' && _dream_black_profile && _dream_black_cursed) { _%>",
-    "<%- _dream_inject_persona_extra(_dream_profile_text('cursedPersona')) %>",
-    "<% if (!_dream_letter_limit_off) { %>  行为约束补充: 非面对面交流时，一天只会主动给<user>发一封信件",
-    "<% } %>",
-    "<%_ } else if (_persona_mode === 'kuromaku' && _dream_black_profile) { _%>",
-    "<%- _dream_inject_persona_extra(_dream_profile_text('persona')) %>",
-    "<% if (!_dream_letter_limit_off) { %>  行为约束补充: 非面对面交流时，一天只会主动给<user>发一封信件",
-    "<% } %>",
-    "<%_ } else { _%>",
-    "<%- _dream_inject_persona_extra((typeof getPersonaPrompt === 'function' && getPersonaPrompt(_persona_mode)) || defaultPersonaPrompt(_persona_mode, _custom_persona, getLocalVar)) %>",
-    "<%_ } _%>",
-  ].join('\n');
+  /* 人设：用户在助手设置里改过的（按人格存，黑幕按阶段分开存）优先，否则用模板原文；黑幕的原文由 defaultPersonaPrompt 按当前阶段经 _dream_kuro 取。 */
+  const personaExpr = "<%- _dream_inject_persona_extra((typeof getPersonaPrompt === 'function' && getPersonaPrompt(_persona_mode)) || defaultPersonaPrompt(_persona_mode, _custom_persona, getLocalVar)) %>";
   const source = { ...templates, core: templates.core.slice(0, start)
     + personaExpr
     + "\n\n         此刻形象: <%- ((typeof getAppearancePrompt === 'function' && getAppearancePrompt(_persona_mode)) || (_persona_mode === 'custom' && _custom_text('appearance', '')) || readerOutfit(_dream_theme, getLocalVar('dream_appearance')).defaultPrompt) + _dream_extra_app_inline %>\n\n"
@@ -79,7 +64,9 @@ export function promptsModule(templates) {
     '  function defaultPersonaPrompt(id, custom, getLocalVar) {',
     theme[0],
     '    function field(key, fallback) { var s = custom && custom[key]; return typeof s === "string" && s.trim() ? s.trim() : fallback; }',
-    '    var locals = { _persona_mode: id, _custom_system_name: field("systemName", field("name", "")), _custom_text: field, _dream_black_profile: null, _dream_black_cursed: false, _dream_black_ending: "", _dream_extra_pers_inline: "", _dream_profile_text: function () { return ""; }, _dream_inject_persona_extra: function (t) { return t; }, _dream_open: function (n) { return "<dream=" + n + ">"; } };',
+    '    var kuroCopy = modules.kuromakuCopy;',
+    '    var _dream_kuro = id === "kuromaku" && kuroCopy ? kuroCopy.view(kuroCopy.phase("normal"), { place: _dream_theme_place, letterLimitOff: _dream_letter_limit_off, generic: true }) : null;',
+    '    var locals = { _persona_mode: id, _custom_system_name: field("systemName", field("name", "")), _custom_text: field, _dream_kuro: _dream_kuro, _dream_black_profile: null, _dream_black_cursed: false, _dream_black_ending: "", _dream_extra_pers_inline: "", _dream_profile_text: function () { return ""; }, _dream_inject_persona_extra: function (t) { return t; }, _dream_open: function (n) { return "<dream=" + n + ">"; } };',
     ejsSource(profile),
     '  }',
     '  modules.defaultReaderPersonaPrompt = defaultPersonaPrompt;',

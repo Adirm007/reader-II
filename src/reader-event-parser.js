@@ -250,7 +250,6 @@
           results.push({ error: error.message || String(error), event: taskEvent });
         }
       }
-      var kuromakuKillApplied = false;
       for (var actionIndex = 0; actionIndex < actionEvents.length; actionIndex += 1) {
         var action = actionEvents[actionIndex];
         var actionId = String(action.event_id || action.id || action.action || actionIndex);
@@ -311,50 +310,10 @@
               throw manifestError;
             }
             results.push({ action: 'entity_manifest' });
-          } else if (action.action === 'kuromaku_kill') {
-            if (kuromakuKillApplied) {
-              results.push({ action: 'kuromaku_kill', skipped: true, reason: 'once_per_turn' });
-              continue;
-            }
-            kuromakuKillApplied = true;
-            var killBefore = { progress: 0, killedOnce: undefined };
-            var killProgress = await controller.mutate('kuromaku_kill', function (data, reader) {
-              if (!reader || !Object.prototype.hasOwnProperty.call(reader, '进度')) throw new Error('只有黑幕人格可记录点杀进度');
-              if (reader.黑幕结局 === 'killed' || reader.黑幕结局 === 'confessed') return reader.进度;
-              killBefore.progress = Math.max(0, Math.trunc(Number(reader.进度) || 0));
-              killBefore.killedOnce = Object.prototype.hasOwnProperty.call(reader, '黑幕已点杀') ? reader.黑幕已点杀 : undefined;
-              reader.进度 = killBefore.progress + 1;
-              reader.黑幕已点杀 = true;
-              return reader.进度;
-            });
-            recordOperation(messageId, {
-              kind: 'kuromaku_kill',
-              beforeProgress: killBefore.progress,
-              beforeKilledOnce: killBefore.killedOnce
-            });
-            results.push({ action: 'kuromaku_kill', progress: killProgress });
-          } else if (action.action === 'kuromaku_ending') {
-            var ending = String(action.ending || '').trim();
-            if (ending !== 'killed' && ending !== 'confessed') throw new Error('未知黑幕结局: ' + ending);
-            var endingBefore = undefined;
-            await controller.mutate('kuromaku_ending:' + ending, function (data, reader) {
-              if (!reader || !Object.prototype.hasOwnProperty.call(reader, '进度')) throw new Error('只有黑幕人格可记录结局');
-              endingBefore = Object.prototype.hasOwnProperty.call(reader, '黑幕结局') ? reader.黑幕结局 : undefined;
-              reader.黑幕结局 = ending;
-            });
-            var removedBlessing = null;
-            if (ending === 'killed' && typeof semanticRouter.removeStatus === 'function') {
-              try {
-                var removed = await semanticRouter.removeStatus('祝福');
-                if (removed && removed.removed) removedBlessing = removed;
-              } catch (removeErr) { /* best-effort */ }
-            }
-            recordOperation(messageId, {
-              kind: 'kuromaku_ending',
-              beforeEnding: endingBefore,
-              removedBlessing: removedBlessing
-            });
-            results.push({ action: 'kuromaku_ending', ending: ending, removedBlessing: !!removedBlessing });
+          } else if (action.action === 'kuromaku_kill' || action.action === 'kuromaku_ending') {
+            /* 旧三人格黑幕（点杀进度、刺穿 / 折断结局）已由新单人格黑幕取代，提示词不再要求这两种事件：只记不结算。
+             * 以前已经结算过的那些仍在操作记录里，删楼 / Swipe 时照旧按记录回滚（rollbackKuromaku*）。 */
+            results.push({ action: action.action, skipped: true, reason: 'retired' });
           }
         } catch (error) {
           results.push({ error: error.message || String(error), event: action });

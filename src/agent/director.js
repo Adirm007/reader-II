@@ -1677,7 +1677,7 @@
         if (manual) throw new Error('这个聊天里没有正在执导的分卷');
         return null;
       }
-      if (!manual && (!isEnabled() || target.active.paused || generating() || work || Date.now() < target.retryAfter)) return null;
+      if (!manual && (!isEnabled() || target.active.paused || suspended() || generating() || work || Date.now() < target.retryAfter)) return null;
       if (work) throw new Error('导演正在' + (WORK_LABEL[work.kind] || '忙') + '，等它做完，或先点「停止」');
       var settings = getSettings();
       var view = chatView();
@@ -2222,6 +2222,14 @@
       return { version: version };
     }
 
+    /* 只读：当前聊天在执导的一卷的大纲（给黑幕首次编局一次性吞噬）。没有在执导的卷返回 null。 */
+    async function absorbOutline() {
+      var target = await ensureSession();
+      if (!volumeActive(target)) return null;
+      var out = await getOutline();
+      return out.text ? { volumeId: target.active.volumeId, title: target.active.title, version: out.version, outline: out.text } : null;
+    }
+
     async function getOutline() {
       var target = await ensureSession();
       if (!volumeActive(target)) return { text: '', version: 0, index: null, versions: [] };
@@ -2679,10 +2687,12 @@
     /* ---------- 正文注入 ---------- */
 
     function generating() { return generatingAt > 0 && Date.now() - generatingAt < GENERATING_STALE_MS; }
+    /* 运行期挂起（不落盘）：别的行为包接管了这个聊天的后台执导（黑幕）时返回原因；条件一消失就自然恢复，用户自己的暂停不受影响。 */
+    function suspended() { try { return deps.suspended ? String(deps.suspended() || '') : ''; } catch (error) { return ''; } }
 
     /* 同步、便宜：每次生成之前正文提示词模块都会问一遍。 */
     function injectable() {
-      if (disposed || deps.paused && deps.paused()) return false;
+      if (disposed || deps.paused && deps.paused() || suspended()) return false;
       var current = owner();
       if (!current.key || !isEnabled()) return false;
       if (session.key === current.key && session.loaded) return volumeActive(session) && session.active.paused !== true;
@@ -2735,7 +2745,7 @@
       hooks.arm('inspect', delay === undefined ? debounceMs : delay);
     }
 
-    function patrolIdle() { return !(disposed || deps.paused && deps.paused() || generating() || work); }
+    function patrolIdle() { return !(disposed || deps.paused && deps.paused() || suspended() || generating() || work); }
 
     async function autoPatrol(ctx, ops) {
       var target = null, before = 0, outcome = null;
@@ -2881,7 +2891,7 @@
       var status = {
         hasChat: !!current.key, chatLabel: current.label, group: current.group, ready: true,
         enabled: current.key ? (own === null ? settings.enabled : own) : settings.enabled, globalEnabled: settings.enabled, chatSwitch: own,
-        slot: !!slotOwner, state: 'nochat', paused: false, pausedBy: '', lastError: '', failStreak: 0,
+        slot: !!slotOwner, state: 'nochat', paused: false, pausedBy: '', suspendedBy: suspended(), lastError: '', failStreak: 0,
         work: work ? { kind: work.kind, label: WORK_LABEL[work.kind] || work.kind, id: work.job.id, here: work.key === current.key, stage: str(work.stage) } : null,
         generating: generating(), volume: null, plan: null, restructureDraft: null, pending: [], created: 0,
         canUndoRestructure: false, canRestoreArchive: false, hasArchive: false, forked: false
@@ -2957,7 +2967,7 @@
       restructureNow: function (reason) { return restructure({ reason: reason, manual: true }); },
       resumeRestructure: resumeRestructure, discardRestructureDraft: discardRestructureDraft, commitRestructureDraftNow: commitRestructureDraftNow,
       undoRestructure: undoRestructure, finish: finish, continueVolume: continueVolume, restoreLastArchive: restoreLastArchive, discardVolume: discardVolume,
-      getOutline: getOutline, saveOutline: saveOutline, getBrief: getBrief, saveBrief: saveBrief, listSnapshots: listSnapshots, rollbackTo: rollbackTo,
+      getOutline: getOutline, absorbOutline: absorbOutline, saveOutline: saveOutline, getBrief: getBrief, saveBrief: saveBrief, listSnapshots: listSnapshots, rollbackTo: rollbackTo,
       getArchive: getArchive, getPreferences: getPreferences, savePreferences: savePreferences,
       /* 两份 Skill：role 取 'planner'（总导演）或 'patrol'（场记）。getSkills() 一次给出两份。 */
       getSkills: getSkills, getSkill: getSkill, saveSkill: saveSkill, resetSkill: resetSkill,

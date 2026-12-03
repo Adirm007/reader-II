@@ -232,7 +232,8 @@
          * 有 skill.json 的目录是行为包：怎么跑归 Skill 运行时管；它的 SKILL.md 仍是助手能按需读的知识（同一个名字空间），
          * 知识目录里的一句话简介取 skill.json 的 description（没写才退回 frontmatter）。清单坏了也照样能读正文。
          */
-        var hasBody = typeof text === 'string' && text.trim();
+        /* 清单写了 assistantKnowledge: false 的行为包（黑幕）不进助手的【知识】目录：它的说明会把还没揭晓的身份透给助手模型。 */
+        var hasBody = typeof text === 'string' && text.trim() && !(checked.manifest && checked.manifest.assistantKnowledge === false);
         if (hasBody) {
           registerUser(key, text, checked.manifest && typeof checked.manifest.description === 'string' ? checked.manifest.description.trim() : '');
           state[key] = { kind: 'behavior', refs: [] };

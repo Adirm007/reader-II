@@ -173,6 +173,7 @@
         else if (!s.slot) html += '<div class="rd-banner"><h4>简报暂时注入不了</h4><p>正文提示词模块还没有就绪（多半是页面还在加载）。编纲与巡检不受影响。</p></div>';
         if (s.forked) html += '<div class="rd-banner"><h4>当前楼层与导演的记录对不上</h4><p>多半是开了分支，或大段删改了聊天。在重新对齐之前不注入简报；下一次巡检会自动对齐，也可以现在点「立即巡检」。</p></div>';
       }
+      if (s.suspendedBy) html += '<div class="rd-banner"><h4>' + esc(s.suspendedBy) + '</h4><p>黑幕人格在这个聊天里运行时，导演不巡检、不注入简报；切回别的人格、关闭黑幕行为包或黑幕投降之后自动恢复。</p></div>';
       if (s.lastError) {
         html += '<div class="rd-banner is-bad"><h4>' + (s.pausedBy === 'failures' ? '连续失败，已自动暂停' : '上一次没有成功') + '</h4><p>' + esc(s.lastError) + '</p>'
           + (s.pausedBy === 'failures' ? '<p>先到「设置 → 导演模型」检查连接，再点「恢复」。</p>' : '') + '</div>';

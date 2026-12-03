@@ -13,10 +13,33 @@
   // Build embeds the actual pre-reset letter, rather than trying to restyle the new markup.
   var legacyView = __READER_LEGACY_LETTER_VIEW__;
   var baseStyle = document.getElementById('reader-letter-style'), newCss = baseStyle?.textContent || '';
-  // This letter's own expression (dream=序号 in the message, put on the root as data-dream-expr by the regex).
-  // It belongs to this letter only; the lobby follows the chat's last letter instead. Old letters have none: 1.
+  // This letter's own expression (dream=序号 in the message). The regex puts it in the inert #dream-letter-expr
+  // slot; it ends up on the root as data-dream-expr. It belongs to this letter only; the lobby follows the chat's
+  // last letter instead. Old letters have none: 1.
+  // An older updater replaced only this rule's replacement and kept the one-group matcher of earlier releases.
+  // The whole letter then lands in the slot and the body holds the match position, a bare number: show the slot's
+  // letter as the body, with expression 1.
   var EXPR = window.ReaderExprCatalog || null;
-  var letterExpr = EXPR ? EXPR.normalizeExprId(document.querySelector('.wrapper-v9-fix')?.getAttribute('data-dream-expr') || '') : 1;
+  var letterExpr = (function () {
+    var root = document.querySelector('.wrapper-v9-fix'), slot = document.getElementById('dream-letter-expr');
+    var raw = root?.getAttribute('data-dream-expr') || '';
+    if (slot) {
+      var text = '', plain = Array.from(slot.content.childNodes).every(function (node) {
+        if (node.nodeType === 3) text += node.data;
+        return node.nodeType === 3 || node.nodeType === 8;
+      });
+      if (plain && /^\s*\d{0,3}\s*$/.test(text)) raw = text;
+      else {
+        var letterBody = root?.querySelector('.text-body-royal');
+        if (letterBody) letterBody.innerHTML = slot.innerHTML;
+        raw = '';
+      }
+      slot.remove();
+    }
+    var id = EXPR ? EXPR.normalizeExprId(raw) : 1;
+    root?.setAttribute('data-dream-expr', String(id));
+    return id;
+  })();
   var newView = document.querySelector('.wrapper-v9-fix')?.cloneNode(true);
   newView?.querySelector('.text-body-royal')?.replaceChildren();
   var legacyMode = false, cleanupFold = null, updateFold = function () {};

@@ -58,7 +58,7 @@
       var p = 'models.' + k, v = m.models[k], seen = new Set([k]); ident(k,p);
       if (!object(v)) { err(p,'需要对象'); return; }
       var follow = v.follow;
-      while (follow !== undefined && !['agent','director','tavern','default'].includes(follow)) {
+      while (follow !== undefined && !['agent','director','director_judge','tavern','default'].includes(follow)) {
         if (!own(m.models,follow)) { err(p + '.follow','未知角色 ' + follow); break; }
         if (seen.has(follow)) { err(p + '.follow','角色循环 ' + follow); break; }
         seen.add(follow); follow = m.models[follow] && m.models[follow].follow;

@@ -225,7 +225,11 @@
   window.dreamCmd = function (command) {
     if (command === 'frontend') {
       if (window.__readerHostApi) refreshFrontend();
-      else { dlbEnsureCss(); envelope(); if (dlbOv()) dlbGo(dlbPage || 'main'); }
+      else {
+        dlbEnsureCss(); envelope(); if (dlbOv()) dlbGo(dlbPage || 'main');
+        try { if (typeof updatePortraitImage === 'function') updatePortraitImage(); } catch (e) {}
+        try { var fo = pD && pD.getElementById('dfo'); if (fo && fo.__dreamFace) fo.__dreamFace(); } catch (e) {}
+      }
       return;
     }
     return oldCommand && oldCommand.apply(this, arguments);

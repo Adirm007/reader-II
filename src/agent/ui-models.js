@@ -153,7 +153,7 @@
     function skillRoles(name, roles) {
       var prefix = 'skill/' + name + '/';
       return Object.keys(roles || {}).map(function (role) {
-        var base = Object.assign({ director: '跟随总导演' }, directorBase('director'));
+        var base = Object.assign({ director: '跟随总导演', director_judge: '跟随场记' }, directorBase('director'));
         Object.keys(roles).forEach(function (parent) { if (parent !== role) base[prefix + parent] = '跟随 ' + parent; });
         return roleFields(prefix + role, role, '', base, true);
       }).join('');

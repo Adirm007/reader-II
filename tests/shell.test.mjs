@@ -463,7 +463,7 @@ test('表情序号：插槽的 data-reader-dream-expr 写到轻信根节点，�
         lobby: (window.__world.lobbyArt || 0) > window.__lobbyBefore,
       };
     })()`);
-    assert.deepEqual(r.roots, ['2', '14', ''], '只留数字；旧信没有序号');
+    assert.deepEqual(r.roots, ['2', '14', '1'], '只留数字；旧信按 1（上游 2026.12.01.1 起把归一后的序号写回根节点）');
     assert.deepEqual(r.exprs, [2, 14, 1], '每封信各自的序号（文档顺序），旧信按 1');
     assert.equal(r.latest, 1, '大厅取最新楼层的最后一封（这里是旧信）');
     assert.equal(r.lobby, true, '登记信件时刷新大厅立绘');

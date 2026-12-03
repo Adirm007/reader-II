@@ -77,12 +77,12 @@ test('reader-ui.js：彩蛋页入口换成夜梦助手 / 助手设置 / 语义�
   for (const act of ['eggagent', 'eggagentset', 'eggmemory', 'eggpanel']) assert.ok(legacy().includes(`act==='${act}'`), act);
 });
 
-test('controller-adapter.js：去掉两个检查更新的 setTimeout，其余不动', () => {
+test('controller-adapter.js：去掉末尾检查更新的那几个 setTimeout（含上游 2026.12.01.1 的来信规则补全），其余不动', () => {
   const input = up('controller-adapter.js'), s = C.transformControllerAdapter(input);
-  for (const token of ['ReaderUpdates', 'dreamWbAutoCheck', 'getUpdateOptions', 'scriptOwner', 'TEMP_MAIN_CARD_43']) assert.ok(!s.includes(token), token);
+  for (const token of ['ReaderUpdates', 'dreamWbAutoCheck', 'getUpdateOptions', 'scriptOwner', 'TEMP_MAIN_CARD_43', 'repairLetterRules']) assert.ok(!s.includes(token), token);
   assert.equal(countExact(s, 'window.ReaderController = {'), 1);
   assert.match(s, /\}\)\(\);\s*$/);
-  assert.ok(input.length - s.length < 600, '只删了末尾那几行');
+  assert.ok(input.length - s.length < 1100, '只删了末尾那几行');
 });
 
 test('通用钩子：补 openGacha / openIndependentApiSettings / openAgent / openPanel；立绘不再当入口', () => {

@@ -1,4 +1,4 @@
-<%_ /* DREAM_WORLDBOOK reader-core v2026.12.03.1 */ _%>
+<%_ /* DREAM_WORLDBOOK reader-core v2026.12.03.2 */ _%>
 <%_ { _%>
 <%_
 let _dream_theme_value = getLocalVar('dream_visual_theme');
@@ -121,6 +121,21 @@ let _dream_is_primary_core = !_dream_cm_on || !_dream_cm.primary || _dream_cm.pr
 let _dream_cm_self = (_dream_cm_on && _dream_cm.cores && typeof _dream_cm.cores['九十九夜梦'] === 'object') ? _dream_cm.cores['九十九夜梦'] : null;
 let _dream_self_sysname = '读者';
 let _dream_self_revival = '';
+// Reader-II 新单人格黑幕（温柔的少女 / 黑幕）：装了 Reader-II 时它在页面上放一座只读的桥（globalThis.__ReaderIIKuromaku），
+// 黑幕的阶段与各段定稿文案都从桥上取，这里只负责在原位渲染与写宿主宏。没有桥（单开读者）时下面所有 _dream_kuro 分支都不走，输出与原来相同。
+let _dream_kuro = null;
+try {
+  let _dream_kuro_bridge = globalThis.__ReaderIIKuromaku;
+  let _dream_kuro_view = _dream_kuro_bridge && typeof _dream_kuro_bridge.view === 'function'
+    ? _dream_kuro_bridge.view({ place: _dream_theme_place, address: _dream_address_quote, letterLimitOff: _dream_letter_limit_off, exprOn: _dream_expr_on })
+    : null;
+  if (_dream_kuro_view && typeof _dream_kuro_view.phase === 'string' && typeof _dream_kuro_view.definition === 'string') {
+    _dream_kuro = _dream_kuro_view;
+    if (typeof _dream_kuro_bridge.claim === 'function') _dream_kuro_bridge.claim();
+  }
+} catch (_dream_kuro_err) {
+  _dream_kuro = null;
+}
 if (_dream_is_primary_core) setLocalVar('系统核心名', '不明存在');
 if (_dream_is_primary_core) setLocalVar('系统核心', '九十九夜梦');
 if (_dream_is_primary_core) setLocalVar('生命层级成长系统优势', '');
@@ -654,7 +669,23 @@ function _dream_profile_text(key) {
   return _dream_black_profile && typeof _dream_black_profile[key] === 'string'
     ? _dream_black_profile[key].split('__READER_PLACE__').join(_dream_theme_place) : '';
 }
-if (_persona_mode === 'kuromaku') {
+if (_persona_mode === 'kuromaku' && _dream_kuro) {
+  _dream_self_sysname = _dream_kuro.sysName;
+  _dream_self_revival = '<复活机制>\n' + _dream_kuro.revival + '\n</复活机制>';
+  if (_dream_is_primary_core) setLocalVar('系统名', _dream_self_sysname);
+  if (_dream_is_primary_core) setLocalVar('fp定义', _dream_kuro.macros['fp定义']);
+  if (_dream_is_primary_core) setLocalVar('爆料风格', _dream_kuro.macros['爆料风格']);
+  if (_dream_is_primary_core) setLocalVar('登神长阶系统优势', _dream_kuro.macros['登神长阶系统优势']);
+  if (_dream_is_primary_core) setLocalVar('技能获取系统优势', _dream_kuro.macros['技能获取系统优势']);
+  if (_dream_is_primary_core) setLocalVar('复活机制', _dream_self_revival);
+  // 新黑幕不再挂旧版「少女的祝福」：旧档里留下的那一个顺手摘掉。
+  let _dream_kuro_effects = getMessageVar('stat_data.主角.状态效果', { defaults: null, noCache: true });
+  if (_dream_kuro_effects && typeof _dream_kuro_effects === 'object' && _dream_kuro_effects['祝福'] && _dream_kuro_effects['祝福']['来源'] === '少女的祝福') {
+    let _dream_kuro_next = Object.assign({}, _dream_kuro_effects);
+    delete _dream_kuro_next['祝福'];
+    setMessageVar('stat_data.主角.状态效果', _dream_kuro_next);
+  }
+} else if (_persona_mode === 'kuromaku') {
   let _dream_mvu = getMessageVar('stat_data', { defaults: {}, noCache: true }) || {};
   let _dream_event = (_dream_mvu.事件 && typeof _dream_mvu.事件 === 'object') ? _dream_mvu.事件 : {};
   let _dream_progress_value = _dream_number(_dream_event.进度);
@@ -1080,7 +1111,9 @@ let _dream_inject_persona_extra = function(_text) {
 _%>
 <%_ if (!_dream_profile_missing && (!_silent_mode || _force_awaken)) { _%>
 <<%- _dream_self_sysname %>>
-<% if (_persona_mode === 'kuromaku') { %>
+<% if (_persona_mode === 'kuromaku' && _dream_kuro) { %>
+<%- _dream_kuro.definition %>
+<% } else if (_persona_mode === 'kuromaku') { %>
 <% if (_dream_black_profile && _dream_black_ending === 'confessed') { %>
 <%- _dream_profile_text('confessedDefinition') %>
 <% } else if (_dream_black_profile && _dream_black_cursed) { %>
@@ -1581,7 +1614,9 @@ _%>
             情感互动: +100 FP
             高光时刻: +1500 FP
         逆境克服: 在劣势下设法克服困难，战胜强于自身(指实际强度，而非单纯层级)之敌，视情况获得1000-50000FP
-<% if (_persona_mode === 'kuromaku' && _dream_black_profile && _dream_black_ending === 'confessed') { %>
+<% if (_persona_mode === 'kuromaku' && _dream_kuro) { %>
+<%- _dream_kuro.persona.split('__EXTRA_PERS__').join(_dream_extra_pers_inline) %>
+<% } else if (_persona_mode === 'kuromaku' && _dream_black_profile && _dream_black_ending === 'confessed') { %>
 <%- _dream_inject_persona_extra(_dream_profile_text('confessedPersona')) %>
 <% if (!_dream_letter_limit_off) { %>  行为约束补充: 非面对面交流时，一天只会主动给<user>发一封信件
 <% } %>
@@ -1714,6 +1749,8 @@ let _dreamAppearance = getvar('dream_appearance', { scope: 'local' }) || 'defaul
         书信风格: 称呼<user>为<%- _dream_address_quote %>。语言风格参考已有语料范例但**禁止**照抄使用
 <% } else if (_persona_mode === 'genki') { %>
         书信风格: 她希望尽量表现出书面语为主，使用敬语，措辞优雅的感觉。称呼<user>为<%- _dream_address_quote %>。哪怕是意识内的实时对话，也带着信件般的韵律感，实际上不太擅长这么来
+<% } else if (_persona_mode === 'kuromaku' && _dream_kuro) { %>
+        书信风格: <%- _dream_kuro.letterStyle %>
 <% } else { %>
         书信风格: 书面语为主，使用敬语，措辞优雅。称呼<user>为<%- _dream_address_quote %>。哪怕是意识内的实时对话，也带着信件般的韵律感
 <% } %>
@@ -1745,6 +1782,8 @@ _%>
 <%- _weirdo_picks.map(function(idx){ return _weirdo_corpora[idx].map(function(s){ return '「' + s + '」'; }).join('\n'); }).join('\n---\n') %>
 <% } else if (_persona_mode === 'custom') { %>
 <%- _custom_picks.map(function(idx){ return _custom_corpora[idx].map(function(s){ return '「' + s + '」'; }).join('\n'); }).join('\n---\n') %>
+<% } else if (_persona_mode === 'kuromaku' && _dream_kuro) { %>
+<%- _dream_kuro.cafeExamples %>
 <% } else { %>
 「今天的剧情真是精彩呢，作家先生。特别是最后那一击，简直是神来之笔。虽然过程惊险，但结果非常完美。」
 「嗯嗯…这里似乎陷入了困境？或许暂且看看别的地方也是一种思路？开玩笑的，我不会教您写书。」
@@ -1768,6 +1807,8 @@ _%>
 <%- _weirdo_picks.map(function(idx, _pi){ return _dream_open([21, 42, 18][_pi % 3]) + _weirdo_corpora[idx].map(function(s, i, a){ let p = /[，。！？、；：…～~》）」』】.!?,;:]$/.test(s); if (i === a.length - 1) return p ? s : s + '。'; return p ? s : s + '，'; }).join('') + '</dream>'; }).join('\n---\n') %>
 <% } else if (_persona_mode === 'custom') { %>
 <%- _custom_picks.map(function(idx, _pi){ return _dream_open([2, 4, 24][_pi % 3]) + _custom_corpora[idx].map(function(s, i, a){ let p = /[，。！？、；：…～~》）」』】.!?,;:]$/.test(s); if (i === a.length - 1) return p ? s : s + '。'; return p ? s : s + '，'; }).join('') + '</dream>'; }).join('\n---\n') %>
+<% } else if (_persona_mode === 'kuromaku' && _dream_kuro) { %>
+<%- _dream_kuro.letterExample %>
 <% } else { %>
 <%- _dream_open(_persona_mode === 'shoujo' ? 32 : _persona_mode === 'kuromaku' ? 4 : 22) %>今天的剧情真是精彩呢，作家先生。特别是最后那一击，简直是神来之笔。虽然过程惊险，但结果非常完美！嗯嗯…这里似乎陷入了困境？或许暂且看看别的地方也是一种思路？开玩笑的，我不会教您写书。加油，但是…也请不要过于勉强自己。虽然读者期待跌宕起伏的剧情，但我也希望主角能够平安无事</dream>
 <% } %>
@@ -1806,7 +1847,9 @@ let _dreamSub = _dreamSubList[_dsi];
 let _dreamSubPersona = _dreamSub.key;
 let _dreamSubAppearance = _dreamSub.appearance;
 _%>
-<%_ if (_dreamSubPersona === 'kuromaku') { _%>
+<%_ if (_dreamSubPersona === 'kuromaku' && _dream_kuro) { _%>
+<%- _dream_kuro.ifBlock %>
+<%_ } else if (_dreamSubPersona === 'kuromaku') { _%>
 <哀怜的少女>
     IF:
       哀怜的少女:

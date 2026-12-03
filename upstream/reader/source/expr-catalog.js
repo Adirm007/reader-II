@@ -20,6 +20,11 @@ var ReaderExprCatalog = (function () {
   var TAG = 'dream';
   // 与正则 findRegex 同一写法：序号组可省（旧信），允许 = 两侧空格，正文不跨信，兼容漏写斜杠的闭合标签。
   var SOURCE = '<' + TAG + '(?:\\s*=\\s*(\\d{1,3}))?\\s*>「?((?:[^<]|<(?!\\/?' + TAG + '\\b))*?)」?(?:<\\/' + TAG + '>|<' + TAG + '>)';
+  // 官方来信正则全文。表情差分之前的官方正则只有正文一组；旧版「检查更新」只换替换文本、保留匹配规则，
+  // 新替换文本按「序号、正文」两组取值，第二组于是拿到匹配位置，信里只剩一串数字。
+  // 更新器见到官方写法（新旧任一）时连匹配规则一起换；玩家自己改过的匹配规则不动。
+  var FIND_REGEX = '/' + SOURCE + '/gi';
+  var LEGACY_FIND_REGEXES = Object.freeze(['/<' + TAG + '>「?((?:[^<]|<(?!' + TAG + '\\b|\\/' + TAG + '>))*?)」?<\\/' + TAG + '>/g']);
   var EXPR_KEYS = {};
   for (var index = 0; index < MAX; index++) EXPR_KEYS[index + 1] = KEYS[index];
   Object.freeze(EXPR_KEYS);
@@ -30,6 +35,12 @@ var ReaderExprCatalog = (function () {
     return Number.isInteger(n) && n >= 1 && n <= MAX ? n : 1;
   }
   function dreamRegex() { return new RegExp(SOURCE, 'gi'); }
+  /** 表情差分之前的官方单组来信正则（逐字比较）。 */
+  function isLegacyFind(text) { return typeof text === 'string' && LEGACY_FIND_REGEXES.indexOf(text) >= 0; }
+  /** 官方来信正则，新旧任一版。 */
+  function isOfficialFind(text) { return text === FIND_REGEX || isLegacyFind(text); }
+  /** 序号插槽里是不是序号：空或 1–3 位数字。单组旧规则会把整封信放进这里。 */
+  function isExprSlot(text) { return typeof text === 'string' && /^\s*\d{0,3}\s*$/.test(text); }
   /** 一段正文里每封信的序号，按出现顺序；旧版无序号的信记为 1。 */
   function extractExprIdsFromText(text) {
     var out = [];
@@ -66,7 +77,12 @@ var ReaderExprCatalog = (function () {
     EXPR_KEYS: EXPR_KEYS,
     ranges: RANGES,
     source: SOURCE,
+    findRegex: FIND_REGEX,
+    legacyFindRegexes: LEGACY_FIND_REGEXES,
     dreamRegex: dreamRegex,
+    isLegacyFind: isLegacyFind,
+    isOfficialFind: isOfficialFind,
+    isExprSlot: isExprSlot,
     normalizeExprId: normalizeExprId,
     extractExprIdsFromText: extractExprIdsFromText,
     extractLastExprFromText: extractLastExprFromText,

@@ -654,7 +654,12 @@
       if (!ready) ready = packages.scan().finally(function () { loadingPackages = false; refresh(); }).then(function () { return dispatch('chat_open', {}); });
       return ready;
     }
-    async function data(name) { requireItem(name); return packages.tree(paths(name, owner()).chat, name); }
+    /* 代码型包可以自带数据视图（黑幕只给公开投影，暗面字段不进「数据」卡）。 */
+    async function data(name) {
+      var item = requireItem(name);
+      if (item.code && typeof item.code.data === 'function') return item.code.data();
+      return packages.tree(paths(name, owner()).chat, name);
+    }
     /* 夜梦助手（或别的工具调用）写了 ws:/skills/<名>/ 下的文件：立刻重载那个包，把校验结果作为数据交回工具结果。 */
     async function report(list) {
       var names = Array.from(new Set((list || []).map(function (path) {
@@ -699,7 +704,8 @@
       return item.code && item.code.runs ? stored.concat(item.code.runs()) : stored;
     }
     async function clearData(name) {
-      requireItem(name);
+      var own = requireItem(name);
+      if (own.code && typeof own.code.clearData === 'function') { scheduler.cancelWhere(function (task) { return task.name === name; }, 'cleared'); await own.code.clearData(); history.delete(name); tell('change', { name: name }); return; }
       var who = owner(), base = paths(name, who).chat;
       scheduler.cancelWhere(function (task) { return task.name === name; }, 'cleared');
       var contents = await data(name);

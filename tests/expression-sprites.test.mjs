@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { generatedModules, EXPR_MODULE, PROMPTS_MODULE, CORE_MODULES } from '../build.mjs';
+import { generatedModules, EXPR_MODULE, PROMPTS_MODULE, KUROMAKU_MODULE, CORE_MODULES } from '../build.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
@@ -25,8 +25,9 @@ function modules(files) {
   return { ctx, m: ctx.__ReaderIIModules };
 }
 
-function promptHost({ local = {}, stat = {}, formatter = false, regex = [] } = {}) {
-  const { m } = modules([EXPR_MODULE, PROMPTS_MODULE, 'src/reader-prompt-placement.js', 'src/reader-prompt.js']);
+function promptHost({ local = {}, stat = {}, formatter = false, regex = [], phase = 'masked' } = {}) {
+  const { m } = modules([EXPR_MODULE, PROMPTS_MODULE, KUROMAKU_MODULE, 'src/kuromaku-copy.js', 'src/reader-prompt-placement.js', 'src/reader-prompt.js']);
+  m.kuromakuCopy.setPhaseSource(() => phase);
   const errors = [];
   const ctx = {
     chatMetadata: { variables: structuredClone(local) }, extensionSettings: { regex: structuredClone(regex) },
@@ -138,14 +139,13 @@ test('正文提示词全人格与黑幕各阶段共用精简 1–47 序号表；
     ['心爱的少女', { dream_persona: 'shoujo' }, stat(), ALL_IDS],
     ['开朗的少女', { dream_persona: 'genki', dream_appearance: 'jacket_work' }, stat(), ALL_IDS],
     ['怪人', { dream_persona: 'weirdo' }, stat(), ALL_IDS],
-    ['黑幕 · 常规', { dream_persona: 'kuromaku' }, stat(), ALL_IDS],
-    ['黑幕 · 暗笔', { dream_persona: 'kuromaku' }, stat({ 关系列表: target }), ALL_IDS],
-    ['黑幕 · 刺穿结局', { dream_persona: 'kuromaku' }, stat({ 进度: 9, 黑幕已点杀: true, 黑幕结局: 'killed' }), ALL_IDS],
-    ['黑幕 · 诅咒尽头', { dream_persona: 'kuromaku' }, stat({ 进度: 9, 黑幕已点杀: true }), ALL_IDS],
-    ['黑幕 · 恶的告白之后', { dream_persona: 'kuromaku', dream_appearance: 'cold_look' }, stat({ 进度: 9, 黑幕已点杀: true, 黑幕结局: 'confessed' }), ALL_IDS],
+    ['黑幕 · 面具期（温柔的少女）', { dream_persona: 'kuromaku' }, stat(), ALL_IDS, 'masked'],
+    ['黑幕 · 摘面具后', { dream_persona: 'kuromaku' }, stat({ 关系列表: target }), ALL_IDS, 'unmasked'],
+    ['黑幕 · 屈服', { dream_persona: 'kuromaku' }, stat(), ALL_IDS, 'submitted'],
+    ['黑幕 · 投降', { dream_persona: 'kuromaku', dream_appearance: 'cold_look' }, stat(), ALL_IDS, 'defeated'],
   ];
-  for (const [name, local, data, want] of cases) {
-    const h = promptHost({ local, stat: data });
+  for (const [name, local, data, want, phase] of cases) {
+    const h = promptHost({ local, stat: data, phase });
     try {
       const { core } = await h.runtime.render();
       assert.deepEqual(exprTable(core), want, name);

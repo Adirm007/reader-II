@@ -19,7 +19,7 @@ var CUSTOM_PERSONA_FIELDS=[
 {section:'语言与书信',key:'letterStyle',label:'书信风格',required:true,type:'textarea'},
 {section:'语言与书信',key:'corpusMode',label:'语料使用方式',required:true,type:'select',options:[['fixed','固定结果语料'],['random','随机抽取语料池']]},
 {section:'语言与书信',key:'corpus',label:'语料库',required:true,type:'textareaTall'},
-{section:'定调书池',key:'toneMode',label:'定调书池来源',required:true,type:'select',options:[['reader','沿用读者'],['kuromaku','沿用哀怜的少女'],['shoujo','沿用少女'],['custom','专属类型书池']]},
+{section:'定调书池',key:'toneMode',label:'定调书池来源',required:true,type:'select',options:[['reader','沿用读者'],['kuromaku','沿用黑幕'],['shoujo','沿用少女'],['custom','专属类型书池']]},
 {section:'定调书池',key:'tonePrompt',label:'专属书池要求',required:false,type:'textarea'},
 {section:'条件机制',key:'conditionalEnabled',label:'条件机制',required:true,type:'select',options:[['off','不启用'],['on','启用']]},
 {section:'条件机制',key:'conditionalAuthoring',label:'条件添加方式',required:true,type:'select',options:[['ai','AI生成条件'],['manual','手动设置条件']]},

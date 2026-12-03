@@ -216,6 +216,12 @@
   // TEMP_MAIN_CARD_43: the old auto-regex host restores its last accepted reader version.
   if (!window.__readerHostApi?.scriptOwner && window.__readerHostApi?.getUpdateOptions?.().hostMode !== 'auto-regex')
     setTimeout(function () { if (window.__readerControllerAlive) window.ReaderUpdates?.restore(); }, 0);
+  // Finish an accepted letter-rule update that an older updater left with the one-group matcher (its letters showed
+  // a number). Once per page and context; see DreamReleaseUpdates.repairLetterRules.
+  setTimeout(function () {
+    if (!window.__readerControllerAlive) return;
+    Promise.resolve().then(function () { return window.DreamReleaseUpdates?.repairLetterRules?.(); }).catch(function (error) { console.warn('[reader] 来信匹配规则未能补全', error); });
+  }, 0);
   if (window.__readerHostApi?.getUpdateOptions?.().hostMode !== 'auto-regex')
     setTimeout(function () { if (window.__readerControllerAlive) dreamWbAutoCheck(); }, 5000);
 })();

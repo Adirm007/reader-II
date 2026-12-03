@@ -31,7 +31,7 @@
       Array.from(skillDefaults.keys()).forEach(function (key) { if (key.indexOf(prefix) === 0) skillDefaults.delete(key); });
       Object.keys(models || {}).forEach(function (role) {
         var follow = models[role].follow || 'agent';
-        skillDefaults.set(prefix + role, ['agent', 'director', 'tavern', 'default'].includes(follow) ? follow : prefix + follow);
+        skillDefaults.set(prefix + role, ['agent', 'director', 'director_judge', 'tavern', 'default'].includes(follow) ? follow : prefix + follow);
       });
     }
     function samePackage(kind, parent) {
@@ -104,7 +104,7 @@
         followConnection(kind, selected);
       }
       var builtin = selected === 'agent' || (directorKind(kind) && (selected === 'tavern' || selected === 'default' || (selected === 'director' && kind === 'director_judge')))
-        || (skillRole && (['tavern', 'default', 'director'].includes(selected) || samePackage(kind, selected)));
+        || (skillRole && (['tavern', 'default', 'director', 'director_judge'].includes(selected) || samePackage(kind, selected)));
       if (enabled && !builtin && !d.usablePreset(getPreset(selected))) throw new Error('所选独立方案已不存在或配置不完整');
       var model = String(config.model === undefined ? old.model : config.model).trim();
       if (model.length > 200) throw new Error('模型名过长');
@@ -116,7 +116,8 @@
 
     function followConnection(kind, selected) {
       var seen = new Set([kind]), inherited = '';
-      while (selected === 'director' || samePackage(kind, selected)) {
+      /* 行为包的模型角色还可以跟随场记（director_judge），场记再按它自己的设置往上找。 */
+      while (selected === 'director' || (selected === 'director_judge' && skillPattern.test(kind)) || samePackage(kind, selected)) {
         if (seen.has(selected)) throw new Error('模型角色循环：' + Array.from(seen).concat(selected).join(' → '));
         seen.add(selected);
         var parent = getConnection(selected);

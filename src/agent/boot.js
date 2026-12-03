@@ -148,6 +148,7 @@
     var jobs = modules.createJobBoard();
     var jobFloat = null;
     var director = null;
+    var kuromaku = null, kuromakuPanel = null;
     function promptRuntime() { var core = resolveCore(); return core && core.prompt || null; }
     var runtime = modules.createSkillRuntime({ env: env, kit: kit, llm: llm, vfs: vfs, agent: agent, registry: registry, journal: journal,
       jobs: jobs, prompt: promptRuntime, open: function (name) { if (ui) ui.open('skills', name); } });
@@ -155,10 +156,21 @@
       director = modules.createDirector(env, kit, llm, {
         vfs: vfs, registry: registry, skills: skills, connectors: connectors, permissions: agent.permissions, journal: journal, jobs: jobs, agent: agent,
         prompt: promptRuntime, onHost: runtime.onHost, hooks: runtime.control('volume-director'), paused: function () { return runtime.getSettings().paused; },
+        /* 黑幕在这个聊天里接管后台执导时，导演运行期挂起（不落盘）。 */
+        suspended: function () { return kuromaku ? kuromaku.suspendsDirector() : ''; },
         openTab: function (tab) { return ui ? ui.open(tab) : null; }
       });
     } catch (error) { env.console.warn('[ReaderII] 分卷导演启动失败', error); }
     if (director) runtime.register(modules.directorSkillPackage(director, jobs));
+    /* 新单人格黑幕：内置行为包 kuromaku-game + 给原版读者世界书的只读桥（globalThis.__ReaderIIKuromaku）。 */
+    try {
+      kuromaku = modules.createKuromaku(env, kit, llm, {
+        vfs: vfs, jobs: jobs, runtime: runtime, registry: registry, core: resolveCore, onHost: runtime.onHost,
+        director: function () { return director; },
+        open: function (name, options) { if (ui) ui.open('skills', name, options); }
+      });
+      agent.setKuromaku(kuromaku);
+    } catch (error) { env.console.warn('[ReaderII] 黑幕启动失败', error); }
     var removeSkillEntries = modules.installSkillEntries(runtime, registry, env, kit);
     ui = modules.createAgentUi(env, kit, agent, memory, llm, {
       updates: updates,
@@ -168,6 +180,7 @@
       /* 下面才定义的 lobby：助手窗口的「服务台」返回按钮与设置页「这张卡」的开关要用。 */
       lobby: function () { return lobby; },
       director: director, jobs: jobs, skills: runtime, knowledge: skills,
+      kuromaku: function () { return kuromaku; },
       float: function () { return jobFloat; }
     });
     try {
@@ -181,6 +194,7 @@
       });
       if (director) director.onChange(function (reason) { if (reason === 'settings') jobFloat.sync(); });
     } catch (error) { env.console.warn('[ReaderII] 状态浮窗启动失败', error); }
+    try { if (kuromaku) kuromakuPanel = modules.createKuromakuPanel(env, kit, kuromaku); } catch (error) { env.console.warn('[ReaderII] 黑幕面板启动失败', error); }
 
     connectors.refresh();
     try { memory.install(); } catch (error) { env.console.warn('[ReaderII] 记忆系统启动失败', error); }
@@ -229,13 +243,24 @@
 
     /* 导演挂在助手下面（ReaderII.agent.director），也直接挂在 ReaderII 上；看板一并给出来，别的后台功能可以共用浮窗。 */
     agent.director = director;
+    /* 给读者大厅（原版与通用版的 legacy-reader.js 共用）：切到黑幕之后的第 4 步引导、面板开关。 */
+    var kuromakuApi = kuromaku ? {
+      version: 1,
+      apiGuide: kuromaku.apiGuide, openModels: function () { var done = kuromaku.openModels(); return done; }, markReviewed: kuromaku.markReviewed,
+      phase: kuromaku.phase, publicView: kuromaku.publicView, isActive: kuromaku.isActive,
+      panel: function (on) { return kuromaku.setPanel(on !== false).panel; }, panelShown: function () { return kuromaku.getSettings().panel === true; },
+      unmask: kuromaku.unmask, declare: kuromaku.declare, confirmQuote: kuromaku.confirmQuote, cancelQuote: kuromaku.cancelQuote,
+      victory: kuromaku.victory, restart: kuromaku.restart, onChange: kuromaku.onChange
+    } : null;
     var api = {
       version: modules.READER_AGENT_VERSION, ready: true, carrier: env.carrier,
       agent: Object.assign(agent, { open: ui.open, close: ui.close }),
-      lobby: lobby, director: director, jobs: jobs, skills: runtime, knowledge: skills,
+      lobby: lobby, director: director, jobs: jobs, skills: runtime, knowledge: skills, kuromaku: kuromakuApi,
       memory: memory, kit: kit, llm: llm, vfs: vfs, updates: updates, mcp: mcp, companion: companion, net: net,
       dispose: function () {
         try { if (jobFloat) jobFloat.dispose(); } catch (error) { /* ignore */ }
+        try { if (kuromakuPanel) kuromakuPanel.dispose(); } catch (error) { /* ignore */ }
+        try { if (kuromaku) kuromaku.dispose(); } catch (error) { /* ignore */ }
         try { if (director) director.dispose(); } catch (error) { /* ignore */ }
         removeSkillEntries(); runtime.dispose();
         try { ui.dispose(); } catch (error) { /* ignore */ }

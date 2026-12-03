@@ -6,7 +6,8 @@
 //   · 宿主变量一律经「Reader EJS 桥」读：按语义路由（聊天变量 reader_ii_runtime）读宿主卡自己的变量，没绑定的槽读后备 stat_data.READER；
 //     小白X 宿主时，路由的根键改从聊天变量读。
 //   · 不让模型直接写 MVU：FP、定调、主题、实体化、章节任务、复活都输出 <READER_*_EVENT>，由主脚本结算。
-//   · 完整内嵌黑之作家五态机制：哀怜的少女 / 常规点杀 / 诅咒常驻与一次性 CG / 刺穿与折断双结局，进度读 READER.进度，少女的祝福每点进度 5%（进度 9 封顶 45%）。
+//   · 黑幕人格是新单人格黑幕（温柔的少女 / 黑幕）：上游在检测到 Reader-II 的桥时原位渲染它，这里把桥换成模板局部变量 readerKuromaku
+//     （reader-prompt.js 给，文案取 src/kuromaku-copy.js、阶段取黑幕运行时），并去掉上游的旧三人格黑幕（哀怜 / 黑之作家 / 纸牌诅咒）与 black-author 档案。
 //   · 去掉宿主卡专用的头部宏（fp定义、爆料风格……）、状态强调模块、按层级计价的命定契约（与 v3.3 相同）。
 //   · 首行版本标记换成 READER_II_WORLDBOOK：原版读者的世界书更新检查认 DREAM_WORLDBOOK，留着会把这份当成原版去更新。
 //   · 上游从「<%_ { _%>\n<%_\nlet _bs_scan」起是书海资料，不带。
@@ -320,7 +321,7 @@ let _reader_inventory = (_reader_inventory_raw && typeof _reader_inventory_raw =
 }
 
 /* ---------- 核心条目 ---------- */
-const REVIVE_EVENT = (persona) => '实际发生此次复活时，回复末尾输出一次<READER_FP_EVENT>{"event_id":"resurrection:<本轮复活摘要>","source":"reader_owned","category":"resurrection","persona":"' + persona + '","evidence":"<本轮实际复活的证据>"}</READER_FP_EVENT>';
+export const REVIVE_EVENT = (persona) => '实际发生此次复活时，回复末尾输出一次<READER_FP_EVENT>{"event_id":"resurrection:<本轮复活摘要>","source":"reader_owned","category":"resurrection","persona":"' + persona + '","evidence":"<本轮实际复活的证据>"}</READER_FP_EVENT>';
 const FP_PROTOCOL = String.raw`      结算协议:
         只有本轮实际完成符合条件的事件时，才在回复末尾输出一次<READER_FP_EVENT>{"event_id":"<本轮唯一事件摘要>","source":"narrative","category":"<chapter_D|chapter_C|chapter_B|chapter_A|chapter_S|fate_achievement|emotional_interaction|highlight_moment|adversity>","amount":<固定档位填对应值，区间奖励填裁定值>,"evidence":"<本轮完成证据>"}</READER_FP_EVENT>
         单纯继续叙事、重复回顾或尚未完成的事件不得发放FP
@@ -340,7 +341,6 @@ export function upstreamCore(source = read(WORLDBOOK_SOURCE)) {
 }
 
 export function transformCore(source, { version = 'dev', upstreamVersion = '?' } = {}) {
-  const blackAuthorProfile = loadBlackAuthorProfile();
   source = replaceRegex(source, /^<%_ \/\* DREAM_WORLDBOOK reader-core v[^\n]*\n/, `<%_ /* READER_II_WORLDBOOK core v${version} · 上游 reader-core v${upstreamVersion} */_%>\n`, '版本标记');
 
   /* 来信序号：上游只在宿主装着认得 <dream=序号> 的正则时才让模型写序号。通用版的来信由扩展自己的显示钩子渲染
@@ -367,13 +367,13 @@ export function transformCore(source, { version = 'dev', upstreamVersion = '?' }
   /* 头部宏：原版给宿主卡的其他条目用（{{getvar::fp定义}} 之类），通用版没有那些条目。 */
   source = replaceRegex(source, /^\s*(?:if \(_dream_is_primary_core\) )?setLocalVar\('系统核心名',[^\n]*\);\n/gm, '', '移除系统核心名局部变量', 2);
   source = replaceRegex(source, /^\s*(?:if \(_dream_is_primary_core\) )?setLocalVar\('系统核心',[^\n]*\);\n/gm, '', '移除系统核心局部变量', 2);
-  source = replaceRegex(source, /^\s*(?:if \(_dream_is_primary_core\) )?setLocalVar\('fp定义',[^\n]*\);\n/gm, '', '移除FP定义局部变量', 8);
-  source = replaceRegex(source, /^\s*(?:if \(_dream_is_primary_core\) )?setLocalVar\('爆料风格',[^\n]*\);\n/gm, '', '移除爆料风格局部变量', 8);
-  source = replaceRegex(source, /^\s*(?:if \(_dream_is_primary_core\) )?setLocalVar\('技能获取系统优势',[\s\S]*?\);\n/gm, '', '移除技能获取局部变量', 8);
+  source = replaceRegex(source, /^\s*(?:if \(_dream_is_primary_core\) )?setLocalVar\('fp定义',[^\n]*\);\n/gm, '', '移除FP定义局部变量', 9);
+  source = replaceRegex(source, /^\s*(?:if \(_dream_is_primary_core\) )?setLocalVar\('爆料风格',[^\n]*\);\n/gm, '', '移除爆料风格局部变量', 9);
+  source = replaceRegex(source, /^\s*(?:if \(_dream_is_primary_core\) )?setLocalVar\('技能获取系统优势',[\s\S]*?\);\n/gm, '', '移除技能获取局部变量', 9);
   source = replaceExact(source, "if (_dream_is_primary_core) setLocalVar('生命层级成长系统优势', '');\n", '', '移除生命层级空变量');
   source = replaceExact(source, "if (_dream_is_primary_core) setLocalVar('经验值获取系统优势', '');\n", '', '移除经验值空变量');
-  source = replaceRegex(source, /^\s*(?:if \(_dream_is_primary_core\) )?setLocalVar\('登神长阶系统优势',[\s\S]*?\);\n/gm, '', '移除特定成长体系局部变量', 8);
-  source = replaceRegex(source, /if \(_dream_is_primary_core\) setLocalVar\('(系统名|复活机制)',/g, "setLocalVar('$1',", '保留通用版系统名与复活机制写入', 16);
+  source = replaceRegex(source, /^\s*(?:if \(_dream_is_primary_core\) )?setLocalVar\('登神长阶系统优势',[\s\S]*?\);\n/gm, '', '移除特定成长体系局部变量', 9);
+  source = replaceRegex(source, /if \(_dream_is_primary_core\) setLocalVar\('(系统名|复活机制)',/g, "setLocalVar('$1',", '保留通用版系统名与复活机制写入', 18);
 
   source = replaceExact(source, 'let _custom_condition_output = [];', `let _custom_condition_output = [];\n${readerEjsBridge()}`, 'Reader EJS桥接');
 
@@ -397,14 +397,16 @@ export function transformCore(source, { version = 'dev', upstreamVersion = '?' }
     ["setLocalVar('dream_custom_condition_state'", 'setMessageVar(', '_custom_condition_output.push(_custom_rule_prompt);'],
   );
 
-  /* 黑幕完整五态机制（普通哀怜 / 常规点杀 / 诅咒常驻+一次性CG / 刺穿消失 / 折断告白）：
-   * 档案内置在模板里，进度、黑幕已点杀、黑幕结局走 READER，目标筛选兼容带血量卡与无血量通用卡。 */
+  /* 黑幕：通用版只有新单人格黑幕。桥（上游给原版读者用的 globalThis.__ReaderIIKuromaku）换成模板局部变量 readerKuromaku；
+   * 上游的旧三人格黑幕（MVU 进度 / 点杀 / 诅咒 / 结局与 black-author 档案）整段换成新黑幕的系统名与复活机制。
+   * 旧变量保留成惰性的空值，后面几处只在旧黑幕里才走的分支因此全是死代码，下面再把带旧文案的几段剥掉。 */
+  source = replaceExact(source, 'let _dream_kuro_bridge = globalThis.__ReaderIIKuromaku;', 'let _dream_kuro_bridge = readerKuromaku;', '黑幕桥改用模板局部变量');
   source = replaceBetween(
     source,
     '// Selection is recomputed from the selected MVU snapshot; only raw text is cached.',
     "} else if (_persona_mode === 'shoujo') {",
-    `const _dream_black_static = ${JSON.stringify(blackAuthorProfile)};\n`
-    + String.raw`let _dream_progress = 0;
+    String.raw`const _dream_black_static = null;
+let _dream_progress = 0;
 let _dream_curse_threshold = 9;
 let _dream_black_killed_once = false;
 let _dream_black_ending = '';
@@ -415,101 +417,38 @@ let _dream_black_active = false;
 let _dream_black_profile = null;
 let _dream_profile_missing = false;
 let _dream_wants_revival = false;
-function _dream_number(value) {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
-  if (typeof value === 'string' && value.trim().length > 0) return Number(value);
-  return NaN;
-}
-function _dream_has_collapse(statuses) {
-  if (!statuses) return false;
-  if (typeof statuses === 'string') return statuses.includes('精神崩溃');
-  if (Array.isArray(statuses)) return statuses.some(function(item) { return JSON.stringify(item || '').includes('精神崩溃'); });
-  return typeof statuses === 'object'
-    ? Object.keys(statuses).some(function(name) { return name.includes('精神崩溃') || JSON.stringify(statuses[name] || '').includes('精神崩溃'); })
-    : false;
-}
-function _dream_is_dead_text(raw) {
-  if (!raw || typeof raw !== 'object') return false;
-  let _statusFields = [raw.状态效果, raw.状态, raw.生死, raw.存活, raw.status, raw.alive];
-  if (raw.存活 === false || raw.alive === false) return true;
-  let _joined = _statusFields.filter(function(v) { return v != null; }).map(function(v) { return typeof v === 'string' ? v : JSON.stringify(v); }).join(' ');
-  return /已死|已故|死亡|身亡|逝去|阵亡|殒命/.test(_joined);
-}
-function _dream_profile_text(key) {
-  return _dream_black_profile && typeof _dream_black_profile[key] === 'string'
-    ? _dream_black_profile[key].split('__READER_PLACE__').join(_dream_theme_place) : '';
-}
-if (_persona_mode === 'kuromaku') {
-  let _dream_progress_value = _dream_number(_reader_get('进度', 0));
-  _dream_progress = Number.isFinite(_dream_progress_value) && _dream_progress_value > 0 ? Math.floor(_dream_progress_value) : 0;
-  let _dream_killed_raw = _reader_get('黑幕已点杀', false);
-  _dream_black_killed_once = _dream_killed_raw === true || _dream_killed_raw === 'true' || _dream_killed_raw === 1;
-  let _dream_raw_ending = typeof _reader_get('黑幕结局', '') === 'string' ? _reader_get('黑幕结局', '').trim() : '';
-  _dream_black_ending = (_dream_raw_ending === 'killed' || _dream_raw_ending === 'confessed') ? _dream_raw_ending : '';
-  let _dream_last_user_msg = (getChatMessage(-1, 'user') || '').toString();
-  let _dream_revival_re = /复活|重生|救活|起死回生|死而复生|复生|拉起来|重塑|复原|恢复神智|治愈崩溃|恢复理智|治好精神崩溃|解除不可逆/;
-  _dream_wants_revival = (_dream_black_ending === 'killed' || _dream_black_ending === 'confessed')
-    && (_dream_revival_re.test(_dream_last_user_msg) || matchChatMessages([_dream_revival_re], { start: -1, role: 'user' }));
-  if (_dream_black_ending === 'killed') {
-    _dream_black_cursed = false;
-    _dream_black_targets = [];
-    _dream_black_active = false;
-    _dream_black_profile = null;
-    _dream_self_sysname = '哀怜的少女';
-    _dream_self_revival = '<复活机制>\n核心: 夜梦给予<user>的祝福，可让<user>死亡后一段时间内于不明次元·某' + _dream_theme_place + '复活，每次实际复活获得200fp奖励；` + REVIVE_EVENT('kuromaku') + String.raw`；死亡不能终止叙事，禁止在战斗中改变设定、创造有利条件或机械降神。\n复活消耗: 仅消耗时间(几天/几月)，无其它损失\n</复活机制>';
-    setLocalVar('系统名', _dream_self_sysname);
-    setLocalVar('复活机制', _dream_self_revival);
-  } else if (_dream_black_ending === 'confessed') {
-    _dream_black_cursed = false;
-    _dream_black_targets = [];
-    _dream_black_active = true;
-    _dream_black_profile = _dream_black_static;
-    _dream_self_sysname = _dream_profile_text('systemName');
-    _dream_self_revival = '<复活机制>\n' + _dream_profile_text('confessedRevival') + '\n</复活机制>';
-    setLocalVar('系统名', _dream_self_sysname);
-    setLocalVar('复活机制', _dream_self_revival);
-  } else {
-    _dream_black_cursed = (_dream_progress >= _dream_curse_threshold) && _dream_black_killed_once;
-    let _dream_favor_threshold = _dream_black_cursed ? 30 : 70;
-    for (let _dream_ri = 0; _dream_ri < _reader_relationships.length; _dream_ri++) {
-      let _dream_rel = _reader_relationships[_dream_ri];
-      let _dream_name = typeof (_dream_rel && _dream_rel.name) === 'string' ? _dream_rel.name.trim() : '';
-      if (!_dream_name || _dream_name.replace(/\s/g, '') === '九十九夜梦') continue;
-      let _dream_favor = _dream_number(_dream_rel.favor);
-      if (!Number.isFinite(_dream_favor) || _dream_favor < _dream_favor_threshold) continue;
-      let _dream_raw = (_dream_rel._raw && typeof _dream_rel._raw === 'object') ? _dream_rel._raw : (_dream_rel.details || {});
-      let _dream_has_hp = Object.prototype.hasOwnProperty.call(_dream_raw, '生命值')
-        || Object.prototype.hasOwnProperty.call(_dream_raw, 'HP')
-        || Object.prototype.hasOwnProperty.call(_dream_raw, 'hp')
-        || Object.prototype.hasOwnProperty.call(_dream_raw, '血量');
-      if (_dream_has_hp) {
-        let _dream_hp_val = _dream_raw.生命值;
-        let _dream_hp = _dream_number(_dream_hp_val && typeof _dream_hp_val === 'object'
-          ? _dream_hp_val.当前 : (_dream_hp_val !== undefined ? _dream_hp_val : (_dream_raw.HP ?? _dream_raw.hp ?? _dream_raw.血量)));
-        if (!Number.isFinite(_dream_hp) || _dream_hp < 1) continue;
-      } else if (_dream_is_dead_text(_dream_raw)) {
-        continue;
-      }
-      if (_dream_has_collapse(_dream_raw.状态效果) || _dream_has_collapse(_dream_raw.状态)) continue;
-      _dream_black_targets.push(_dream_name);
-    }
-    _dream_black_targets = [...new Set(_dream_black_targets)];
-    _dream_black_active = _dream_black_cursed || _dream_black_targets.length > 0;
-    if (_dream_black_active) _dream_black_profile = _dream_black_static;
-    _dream_self_sysname = _dream_black_profile ? _dream_profile_text('systemName') : '哀怜的少女';
-    let _dream_revival = _dream_black_profile
-      ? _dream_profile_text('revival')
-      : ('核心: 夜梦给予<user>的祝福，可让<user>死亡后一段时间内于不明次元·某' + _dream_theme_place + '复活，每次实际复活获得200fp奖励；` + REVIVE_EVENT('kuromaku') + String.raw`；死亡不能终止叙事，禁止在战斗中改变设定、创造有利条件或机械降神。\n复活消耗: 仅消耗时间(几天/几月)，无其它损失');
-    _dream_self_revival = '<复活机制>\n' + _dream_revival + '\n</复活机制>';
-    setLocalVar('系统名', _dream_self_sysname);
-    setLocalVar('复活机制', _dream_self_revival);
-  }
+function _dream_profile_text() { return ''; }
+if (_persona_mode === 'kuromaku' && _dream_kuro) {
+  _dream_self_sysname = _dream_kuro.sysName;
+  _dream_self_revival = '<复活机制>\n' + _dream_kuro.revival + '\n</复活机制>';
+  setLocalVar('系统名', _dream_self_sysname);
+  setLocalVar('复活机制', _dream_self_revival);
 `,
-    '黑幕完整五态机制适配通用版',
-    ['dream_black_author_prompt', "'哀怜的少女'", '每次实际复活获得200fp奖励；死亡不能终止叙事', '"path": "/事件/进度"'],
+    '黑幕改为新单人格黑幕（通用版）',
+    ['dream_black_author_prompt', "'哀怜的少女'", '每次实际复活获得200fp奖励；死亡不能终止叙事', '_dream_kuro.sysName'],
   );
+  /* 定义段：去掉旧黑幕的三种档案定义与「哀怜的少女」兜底。 */
+  source = replaceBetween(
+    source,
+    "<% } else if (_persona_mode === 'kuromaku') { %>\n<% if (_dream_black_profile && _dream_black_ending === 'confessed') { %>",
+    "<% } else if (_persona_mode === 'shoujo') { %>\n心爱的少女:",
+    '',
+    '移除旧黑幕定义段',
+    ['哀怜的少女:', "_dream_profile_text('cursedDefinition')"],
+  );
+  /* IF 存在解耦：去掉旧的「哀怜的少女」IF。 */
+  source = replaceBetween(
+    source,
+    "<%_ } else if (_dreamSubPersona === 'kuromaku') { _%>\n<哀怜的少女>",
+    "<%_ } else if (_dreamSubPersona === 'shoujo') { _%>",
+    '',
+    '移除旧黑幕 IF',
+    ['</哀怜的少女>'],
+  );
+  source = replaceExact(source, "<%_ if (_dreamSubPersona === 'kuromaku' && _dream_kuro) { _%>\n<%- _dream_kuro.ifBlock %>\n<%_ } else if (_dreamSubPersona === 'shoujo') { _%>",
+    "<%_ if (_dreamSubPersona === 'kuromaku' && _dream_kuro) { _%>\n<%- _dream_kuro.ifBlock %>\n<%_ } else if (_dreamSubPersona === 'shoujo') { _%>", 'IF 黑幕分支衔接');
 
-  source = replaceExact(source, '虚海中的不明存在', '世界外的不明存在', '存在定义', 6);
+  source = replaceExact(source, '虚海中的不明存在', '世界外的不明存在', '存在定义', 5);
   source = replaceExact(source, '每次复活可获得200fp奖励，因此<user>死亡并不能终止叙事', '每次复活可获得200fp奖励；' + REVIVE_EVENT('${_persona_mode}') + '；因此<user>死亡并不能终止叙事', '其他人格复活事件', 4);
   source = replaceExact(source, '每次复活获得200fp；死亡不能终止叙事', '每次复活获得200fp；' + REVIVE_EVENT('custom') + '；死亡不能终止叙事', '自定义人格复活事件');
 
@@ -622,9 +561,18 @@ _%>
   );
   source = replaceExact(
     source,
-    ADVERSITY + "<% if (_persona_mode === 'kuromaku' && _dream_black_profile && _dream_black_ending === 'confessed') { %>",
-    ADVERSITY + FP_PROTOCOL + "<%_ } _%>\n<% if (_persona_mode === 'kuromaku' && _dream_black_profile && _dream_black_ending === 'confessed') { %>",
+    ADVERSITY + "<% if (_persona_mode === 'kuromaku' && _dream_kuro) { %>",
+    ADVERSITY + FP_PROTOCOL + "<%_ } _%>\n<% if (_persona_mode === 'kuromaku' && _dream_kuro) { %>",
     '剧情FP事件协议',
+  );
+  /* 人设段：去掉旧黑幕的三种档案人设与「哀怜的少女」兜底（通用版只剩新黑幕的分支）。 */
+  source = replaceBetween(
+    source,
+    "<% } else if (_persona_mode === 'kuromaku' && _dream_black_profile && _dream_black_ending === 'confessed') { %>",
+    "<% } else if (_persona_mode === 'shoujo') { %>\n心爱的少女:\n  核心概念",
+    '',
+    '移除旧黑幕人设段',
+    ["_dream_profile_text('confessedPersona')", '哀怜的少女:'],
   );
   source = replaceExact(
     source,
@@ -675,33 +623,23 @@ _%>
     'let _dream_unseal_profile = _dream_black_profile || _dream_black_static;',
     '复活解禁使用内置档案',
   );
-  /* 少女的祝福：上游直接 setMessageVar，通用版改为提示，按当前状态规则维护；刺穿结局后移除，进度封顶 9（45%）。 */
+  /* 少女的祝福：旧三人格黑幕的状态。新黑幕不再挂它；旧档里留下的那一个（来源「少女的祝福」）提示按当前状态规则移除一次。 */
   source = replaceBetween(
     source,
     "if (_persona_mode === 'kuromaku' && _dream_black_ending === 'killed') {\n",
     '\n_%>',
-    String.raw`if (_persona_mode === 'kuromaku' && _dream_black_ending === 'killed') {
-  if (_reader_statuses_available && _reader_effects['祝福']) {
+    String.raw`if (_persona_mode === 'kuromaku' && _reader_statuses_available && _reader_effects['祝福'] && typeof _reader_effects['祝福'] === 'object'
+  && String(_reader_effects['祝福']['来源'] || _reader_effects['祝福'].source || '') === '少女的祝福') {
 _%>
 【状态维护】通过当前生效的变量更新规则移除名为“祝福”的状态效果。
 <%_
-  }
-} else if (_persona_mode === 'kuromaku' && _dream_progress >= 1 && _reader_statuses_available) {
-  let _dream_bless_bonus = Math.min(_dream_progress, _dream_curse_threshold) * 5;
-  let _dream_bless_effect = '造成的最终伤害+' + _dream_bless_bonus + '%，受到的全类型伤害-' + _dream_bless_bonus + '%，经验获取+' + _dream_bless_bonus + '%';
-  let _dream_bless_now = _reader_effects['祝福'];
-  if (!_dream_bless_now || _dream_bless_now['效果'] !== _dream_bless_effect) {
-_%>
-【少女的祝福状态维护】通过当前生效的变量更新规则确保存在名为“祝福”的状态：效果为“<%- _dream_bless_effect %>”，持续时间为“永久”，来源为“少女的祝福”。已有同名状态时按当前规则更新。
-<%_
-  }
 }`,
-    '少女祝福改为状态提示',
+    '旧祝福只做一次性移除',
     ["setMessageVar('stat_data.主角.状态效果'", "setMessageVar('stat_data.主角.状态效果.祝福'"],
   );
 
   return residue(source, '读者核心', [
-    'getMessageVar(', 'setMessageVar(', 'dream_black_author_prompt', 'DREAM_WORLDBOOK',
+    'getMessageVar(', 'setMessageVar(', 'dream_black_author_prompt', 'DREAM_WORLDBOOK', '哀怜的少女', '黑之作家', '_dream_kuro_bridge = globalThis',
     '"op":', '<UpdateVariable>', '99999', '{{getvar::系统名}}', '虚海中的不明存在', '虚海规则', '_bs_', '书海',
   ]);
 }

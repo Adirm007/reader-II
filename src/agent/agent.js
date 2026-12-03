@@ -520,6 +520,8 @@
       } catch (error) { return ''; }
     }
 
+    /* 新单人格黑幕（agent/kuromaku.js 在启动时接上）：按当前聊天的阶段给人设卡与公开棋盘块。 */
+    var kuromaku = null;
     function personaContext(requested) {
       var id = String(requested || kit.readChatValue('dream_persona') || 'reader');
       var address = String(kit.readChatValue('dream_user_address') || '').replace(/[\r\n<>]/g, '').trim().slice(0, 24);
@@ -562,6 +564,16 @@
           return profile(customId ? 'custom:' + customId : 'custom-name:' + name, name.slice(0, 40), lines.join('\n') || PERSONAS.reader.card, custom);
         }
         id = 'reader';
+      }
+      if (id === 'kuromaku') {
+        /* 四个阶段各用各的人设卡；改写也按阶段分开存（kuromaku:masked …），旧版「哀怜的少女」的改写不会盖到新黑幕上。 */
+        var kc = null;
+        try { kc = kuromaku && kuromaku.assistantContext(); } catch (error) { kc = null; }
+        if (!kc) { var fallback = modules.kuromakuCopy ? modules.kuromakuCopy.assistant('masked') : PERSONAS.kuromaku; kc = { phase: 'masked', name: fallback.name, card: fallback.card, board: '' }; }
+        var shaped = profile('kuromaku:' + kc.phase, kc.name, kc.card);
+        shaped.phase = kc.phase;
+        shaped.board = kc.board || '';
+        return shaped;
       }
       if (!Object.prototype.hasOwnProperty.call(PERSONAS, id)) id = 'reader';
       var persona = PERSONAS[id];
@@ -740,6 +752,8 @@
         '【你是谁 · ' + persona.name + '】\n' + persona.card + '\n' + address,
         '【你当前的外貌】\n' + (persona.appearance.effectivePrompt || persona.appearance.prompt)
       ];
+      /* 黑幕摘下面具之后才有的公开棋盘（面具期绝不注入）。 */
+      if (persona.board) parts.splice(2, 0, persona.board);
       if (lite) {
         parts.push('【工作方式】\n- 始终保持上述人格口吻交流。\n- 当前为轻聊模式（不启用工具）；当用户需要查看或修改酒馆内容时，引导对方在助手设置中关闭「轻聊」。');
       } else {
@@ -1382,6 +1396,9 @@
         var firstRoute = warm[0];
         checkActive();
         var lite = firstRoute.imageOnly || firstRoute.imageChat || opts.lite === true || (opts.lite === undefined && settings.lite);
+        /* 取人格之前：黑幕在这里判一次用户是不是在助手里当面戳破了面具（判中了这一轮就按新阶段的人设回话）。 */
+        await registry.emit('run:prepare', { input: input, runId: result.runId });
+        checkActive();
         var persona = personaContext(opts.persona);
         var recalled = warm[1] || [];
         var plot = warm[2] || '';
@@ -1929,6 +1946,7 @@
       editHistoryTurn: editHistoryTurn,
       clearHistory: clearHistory,
       personaContext: personaContext,
+      setKuromaku: function (api) { kuromaku = api || null; },
       permissions: permissions,
       listTools: function () { return toolsIn().map(function (def) { return { name: def.name, toolset: def.toolset, tier: typeof def.effect === 'function' ? 'dynamic' : def.effect, summary: def.summary }; }); },
       listToolsets: function () { return registry.toolsets(); },

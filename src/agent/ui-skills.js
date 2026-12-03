@@ -68,10 +68,11 @@
       if (node.innerHTML !== html) node.innerHTML = html;
       node.value = selected;
     }
-    function show(name) {
+    function show(name, options) {
       visible = true;
       if (name) select(name);
       else paint();
+      if (options && options.section) focusSection(options.section);
       if (!stops.length) {
         stops.push(api.on('change', schedule));
         if (jobs) stops.push(jobs.onChange(function (job) { if (job.owner === selected) schedule(); }));
@@ -82,6 +83,17 @@
         }));
       }
     }
+    /* 直达某一张卡（「前往配置 API」打开的是黑幕包的「配置」卡）：滚到它，并短暂高亮。 */
+    function focusSection(id) {
+      setTimeout(function () {
+        var node = $('#rk-' + id + '-card');
+        if (!node) return;
+        try { node.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (_) { node.scrollIntoView(); }
+        node.setAttribute('data-flash', '1');
+        setTimeout(function () { node.removeAttribute('data-flash'); }, 1800);
+      }, 120);
+    }
+    function kuro() { try { return view.kuromaku ? view.kuromaku() : null; } catch (_) { return null; } }
     function schedule() {
       if (!visible || refreshTimer) return;
       refreshTimer = setTimeout(function () {
@@ -130,6 +142,7 @@
         + (pkg.error ? pre(pkg.error) : '') + (m.description ? '<p class="ra-note">' + esc(m.description) + '</p>' : '')
         + (cachedRuns[0] ? '<div class="ra-kv"><b>最近运行</b><span>' + esc(runLabel(cachedRuns[0])) + '</span></div>' : '')
         + (stalled ? '<div class="ra-kv"><b>自动暂停</b><span>' + esc(s.pausedHooks.join('、')) + '</span></div>' : '')
+        + (s.kuromaku ? '<div class="ra-kv"><b>当前聊天</b><span>' + esc(s.kuromaku.reasonText || '运行中') + '</span></div><div class="ra-kv"><b>面板</b><span>' + (s.kuromaku.panel ? '显示中' : '已隐藏（「面板显隐」可打开）') + '</span></div>' : '')
         + '<div class="ra-row">' + c.switchField('global', !!levels.global, '全局') + c.switchField('card', levels.card == null ? !!levels.global : !!levels.card, '这张卡')
         + (levels.card == null ? '' : button('inherit-card', '卡层跟随'))
         + c.selectField('chat', '聊天', [['follow', '跟随'], ['on', '开'], ['off', '关']], levels.chat == null ? 'follow' : levels.chat ? 'on' : 'off') + '</div>'
@@ -179,8 +192,9 @@
           : field(f.label || f.key, k, val, f.type === 'textarea');
         return control + (f.hint ? '<span class="ra-hint">' + esc(f.hint) + '</span>' : '');
       }).join('');
+      var reviewing = s.kuromaku && !s.kuromaku.apiReviewed;
       return '<div class="ra-stack">' + html + models.skillRoles(selected, m.models || {}) + '<div class="rd-acts">'
-        + button('config', '保存') + button('placement', '槽位位置') + '</div></div>';
+        + button('config', '保存') + (reviewing ? button('confirm-models', '确认使用以上模型') : '') + button('placement', '槽位位置') + '</div></div>';
     }
     function filesHtml(pkg) {
       var files = pkg.files || {};
@@ -500,6 +514,9 @@
         if (Object.keys(shared).length) await api.configure(selected, shared);
         if (Object.keys(local).length) await api.configure(selected, local, { perChat: true });
         dirty.config = false;
+        if (kuro() && selected === kuro().name) kuro().markReviewed();
+      } else if (action === 'skill-confirm-models') {
+        if (kuro()) kuro().markReviewed();
       } else if (action === 'skill-export') {
         bundle = await api.export(selected); view.download(selected + '.skill.json', JSON.stringify(bundle, null, 2)); return;
       }
