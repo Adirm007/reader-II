@@ -1104,6 +1104,81 @@ async function main() {
     }
   });
 
+  await step('黑幕工作状态：牌子默认上浮窗、失败牌带「重试」、Skill 页开关能关掉浮窗；面板状态条写进度与用时，只就地改字', async () => {
+    const R = window.ReaderII, jobs = R.jobs, runtime = R.skills, ui = R.agent, dock = R.packUi, M = window.__ReaderIIModules;
+    const row = (id) => floatNode()?.querySelector(`.rf-job[data-job="${id}"]`);
+    const unit = (name) => document.querySelector(`#reader-pack-dock .rp-pack[data-pack="${name}"]`);
+    const open = [];
+    let preview = null;
+    try {
+      /* 一、Skill 页配置里有「工作状态浮窗」开关，默认开。 */
+      ui.open('skills', 'kuromaku-game');
+      const sw = await until(() => $('#rk-config-body [data-k="param.statusFloat"]'), 'Skill 页配置里的「工作状态浮窗」开关');
+      assert(sw.checked, '「工作状态浮窗」默认开');
+      ui.close();
+      /* 二、浮窗：黑幕的牌子默认上浮窗、阶段跟着进度变；失败的留着带「重试」，点得动。 */
+      let retried = 0;
+      const card = jobs.start({ owner: 'kuromaku-game', kind: 'planner', title: '书页茶席 · 后台推演', stage: '正在推演剧情（等待模型回应） · 0 秒', level: 'major' });
+      open.push(card);
+      await until(() => row(card.id), '黑幕的牌子默认出现在状态浮窗');
+      card.update({ stage: '正在推演剧情（已思考 1,234 字） · 3 秒' });
+      await until(() => /已思考 1,234 字/.test(row(card.id)?.querySelector('.rf-stage')?.textContent || ''), '阶段跟着流式进度变');
+      card.fail('模型响应超时（连续 180 秒没有收到新数据）', { keep: true, actions: [{ id: 'retry', label: '重试', run: () => { retried += 1; jobs.dismiss(card.id); } }] });
+      const again = await until(() => row(card.id)?.querySelector('[data-rf="act"][data-action="retry"]'), '失败的牌子自动展开、带「重试」');
+      assert(/模型响应超时/.test(row(card.id).textContent), '失败原因照实写在牌子上');
+      if (window.__smokeShot) await window.__smokeShot('float-work-failed');
+      again.click();
+      await until(() => retried === 1 && !row(card.id), '点「重试」后撤掉失败牌');
+      /* 三、把黑幕的「工作状态浮窗」关掉：它的牌子不上浮窗，别的包照常；再打开又出现。 */
+      await runtime.configure('kuromaku-game', { statusFloat: false });
+      const quiet = jobs.start({ owner: 'kuromaku-game', kind: 'patrol', title: '书页茶席 · 后台整理', stage: '正在整理第 3 楼', level: 'minor' });
+      const other = jobs.start({ owner: 'smoke-other-pack', kind: 'x', title: '别的包 · 冒烟', stage: '进行中', level: 'minor' });
+      open.push(quiet, other);
+      await until(() => row(other.id), '别的包的牌子照常上浮窗');
+      assert(!row(quiet.id), '关掉「工作状态浮窗」后黑幕的牌子不上浮窗');
+      await runtime.configure('kuromaku-game', { statusFloat: true });
+      await until(() => row(quiet.id), '开关打开后黑幕的牌子又出现');
+
+      /* 四、面板状态条（面具期的茶会皮，接一个假引擎）：写着在做什么、用了多久；进度变了只就地改字；失败写原因、带「重试」。 */
+      let work = { state: 'running', title: '书页茶席 · 后台推演', stage: '正在推演剧情（已思考 1,234 字）', since: Date.now() - 23000, more: 0, reason: '', at: 0, streak: 0, limit: 3, paused: false, retry: false, last: '' };
+      let workers = [], listeners = [], retries = 0;
+      const ping = () => workers.slice().forEach((fn) => fn('work'));
+      const settings = { panel: true, panelFolded: false, ballSide: 'right', ballY: 260 };
+      const fake = { getSettings: () => settings, saveSettings: (patch) => { Object.assign(settings, patch); listeners.slice().forEach((fn) => fn('settings')); return settings; },
+        publicView: () => ({ phase: 'masked', ready: true }), reason: () => '', reasonText: () => '',
+        onChange: (fn) => { listeners.push(fn); return () => { listeners = listeners.filter((x) => x !== fn); }; },
+        work: () => work, onWork: (fn) => { workers.push(fn); return () => { workers = workers.filter((x) => x !== fn); }; },
+        retry: () => { retries += 1; work = { ...work, state: 'running', stage: '正在整理第 3 楼（等待模型回应）', since: Date.now(), retry: false, reason: '' }; ping(); return true; },
+        unmask: async () => null };
+      preview = M.createKuromakuPanel({}, {}, fake, {
+        register: (p) => dock.register(Object.assign({}, p, { name: 'kuromaku-work', order: 2, folder: 'ws:/skills/kuromaku-work/ui' })),
+        refresh: (name, now) => dock.refresh(name, now)
+      });
+      const c = await until(() => unit('kuromaku-work'), '工作状态预览');
+      const text = await until(() => c.querySelector('.rk-work[data-state="busy"] .rk-work-text'), '面板顶上的状态条');
+      await until(() => /^正在推演剧情（已思考 1,234 字） · 已用 2\d 秒$/.test(text.textContent), '状态条写着在做什么、用了多久');
+      assert(c.querySelector('.rp-ball').dataset.busy === '1', '工作中球在转圈');
+      work = { ...work, stage: '正在推演剧情（已输出 560 字）' };
+      ping();
+      await until(() => /已输出 560 字/.test(text.textContent), '流式进度就地改字');
+      assert(c.querySelector('.rk-work-text') === text, '只改字、不整块重画');
+      for (const word of ['黑幕', '胜点', '棋盘', '棋局']) assert(!c.textContent.includes(word), '面具期面板出现了「' + word + '」');
+      work = { ...work, state: 'failed', reason: '模型响应超时（连续 180 秒没有收到新数据）', at: Date.now(), retry: true };
+      ping();
+      const retryBtn = await until(() => c.querySelector('.rk-work[data-state="bad"] [data-k="work-retry"]'), '失败时状态条带「重试」');
+      assert(/^上次失败：模型响应超时（连续 180 秒没有收到新数据）（\d\d:\d\d）$/.test(c.querySelector('.rk-work-text').textContent), '失败原因与时刻：' + c.querySelector('.rk-work-text').textContent);
+      assert(c.querySelector('.rp-ball').dataset.busy === '0', '失败后球不再转圈');
+      if (window.__smokeShot) await window.__smokeShot('pack-work-failed');
+      retryBtn.click();
+      await until(() => retries === 1 && c.querySelector('.rk-work[data-state="busy"]'), '点「重试」后重新开工');
+    } finally {
+      for (const job of open) { try { job.done('冒烟收尾'); } catch { /* ignore */ } }
+      try { await runtime.configure('kuromaku-game', { statusFloat: true }); } catch { /* ignore */ }
+      if (preview) preview.dispose();
+      ui.open('director');
+    }
+  });
+
   await step('全程没有新的报错', async () => {
     const errors = (window.__readerIIProbe && window.__readerIIProbe.errors || []).map((item) => item.text);
     assert(errors.length === 0, errors.join(' | ').slice(0, 400));

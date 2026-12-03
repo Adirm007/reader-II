@@ -8,7 +8,7 @@ import { kuromakuModule } from '../build.mjs';
 
 const read = (file) => fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const plain = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
-const FILES = ['src/reader-env.js', 'src/agent/kernel.js', 'src/agent/turns.js', 'src/agent/protocol.js', 'src/agent/agent-loop.js', 'src/agent/director-core.js', 'src/agent/director-wb.js', 'src/agent/director.js', 'src/agent/skill-expr.js', 'src/agent/skill-schema.js', 'src/agent/skill-copy.js', 'reader-kuromaku-text', 'src/kuromaku-copy.js', 'src/agent/kuromaku.js'];
+const FILES = ['src/reader-env.js', 'src/agent/kernel.js', 'src/agent/turns.js', 'src/agent/protocol.js', 'src/agent/agent-loop.js', 'src/agent/director-core.js', 'src/agent/director-wb.js', 'src/agent/director.js', 'src/agent/jobs.js', 'src/agent/skill-expr.js', 'src/agent/skill-schema.js', 'src/agent/skill-copy.js', 'reader-kuromaku-text', 'src/kuromaku-copy.js', 'src/agent/kuromaku.js'];
 
 function load() {
   const ctx = vm.createContext({ console, setTimeout, clearTimeout, AbortController });
@@ -40,7 +40,10 @@ function world({ chat = [{ is_user: false, mes: '开场白：欢迎来到雾港�
   const { ctx, M } = load();
   const handlers = {}, store = new Map(), calls = [], queues = {};
   let registeredPkg = null;
-  const runtimeCfg = { ...skillSettings };
+  const runtimeCfg = { ...skillSettings }, hookPauses = {}, controlCalls = [];
+  /* 真的任务看板：牌子的开、改、收与「留着不撤」都按 jobs.js 走；seen 记下每一次变化（看流式进度写没写进阶段）。 */
+  const board = M.createJobBoard(), seen = [];
+  board.onChange((job, why) => seen.push({ ...job, why }));
   for (const [name, list] of Object.entries(replies)) queues[name] = [].concat(list);
   const tavern = { getCurrentChatId: () => 'chat-1', characterId: 0, characters: [{ avatar: 'card.png', name: '角色', description: '雾港的故事' }], name1: '林', name2: '角色',
     chat, mainApi: 'openai', onlineStatus: 'Valid', extensionSettings: {}, saveSettingsDebounced() {} };
@@ -60,18 +63,18 @@ function world({ chat = [{ is_user: false, mes: '开场白：欢迎来到雾港�
   };
   const registry = { tools: new Map(), hooks: {}, registerTool(def) { this.tools.set(def.name, def); }, unregisterTool(n) { this.tools.delete(n); }, on(ev, fn) { (this.hooks[ev] ||= []).push(fn); return () => {}; } };
   const runtime = {
-    control: () => ({ handle() {}, arm() {}, hold() {}, resume() {}, slot() {}, release() {} }),
+    control: () => ({ handle() {}, arm: (id, delay) => { controlCalls.push(['arm', id, delay]); }, hold() {}, resume: (id) => { controlCalls.push(['resume', id]); }, slot() {}, release() {} }),
     register(pkg) { registeredPkg = pkg; return () => {}; },
     get: () => registeredPkg,
-    getSettings: () => ({ paused: false }),
+    getSettings: () => ({ paused: false, hookPauses: { ...hookPauses } }),
     status: () => ({ enabled: true, paused: false, settings: { ...runtimeCfg } })
   };
-  const deps = { vfs: { readText: async (p) => (store.has(p) ? store.get(p) : null), write: async (p, t) => { store.set(p, t); } }, registry, runtime,
+  const deps = { vfs: { readText: async (p) => (store.has(p) ? store.get(p) : null), write: async (p, t) => { store.set(p, t); } }, registry, runtime, jobs: board,
     core: () => ({ isEnabled: () => true, isCoexisting: () => false }), director: () => director || null,
     onHost: (name, fn) => { (handlers[name] ||= []).push(fn); return { stop() {} }; } };
   const api = M.createKuromaku({ host: ctx, console }, kit, llm, deps);
   return {
-    M, ctx, api, vars, chat, calls, store, registry, pkg: () => registeredPkg,
+    M, ctx, api, vars, chat, calls, store, registry, board, seen, hookPauses, controlCalls, pkg: () => registeredPkg,
     setSkillSettings: (patch) => Object.assign(runtimeCfg, patch),
     queue: (name, ...items) => { (queues[name] ||= []).push(...items); },
     emit: async (name, ...args) => { for (const fn of handlers[name] || []) await fn(...args); },
@@ -308,7 +311,8 @@ test('配置：manifest.settings 通过 schema 校验；自定义最大输出 to
   });
   const checked = SHARED.skillSchema.validate(w.pkg().manifest, 'kuromaku-game');
   assert.equal(checked.ok, true, JSON.stringify(checked.errors));
-  assert.deepEqual(plain(w.pkg().manifest.settings.map((s) => s.key)), ['plannerMaxTokens', 'patrolMaxTokens', 'gateMaxTokens', 'timeoutSec', 'gateTimeoutSec']);
+  assert.deepEqual(plain(w.pkg().manifest.settings.map((s) => s.key)), ['plannerMaxTokens', 'patrolMaxTokens', 'gateMaxTokens', 'timeoutSec', 'gateTimeoutSec', 'statusFloat']);
+  assert.equal(w.pkg().manifest.settings.find((s) => s.key === 'statusFloat').default, true, '工作状态浮窗默认开');
   await w.api.ensure();
   await w.patrol();
   assert.equal(w.calls[0].name, 'planner');
@@ -369,4 +373,120 @@ test('互斥：黑幕主导当前聊天时，原版分卷导演无法开启、�
   assert.equal(dir.getStatus().suspendedBy, '');
   assert.equal(dir.setChatEnabled(true), true);
   dir.dispose();
+});
+
+/* ---------- 后台活看得见：任务牌、面板状态、失败与重试 ---------- */
+
+const SPOILER = /黑幕|胜点|棋盘|棋局|编局|巡检/;
+const timeout = (text) => Object.assign(new Error(text), { name: 'TimeoutError', code: 'timeout' });
+
+test('可见性：面具期首次编局与巡检也挂牌，标题、阶段、结果都是中性说法；流式进度与用时写进阶段；面板状态跟着走', async () => {
+  let during = null;
+  const w = world({ replies: { planner: [async (_input, req) => {
+    req.onStream({ phase: 'thinking', reasoningChars: 1234, textChars: 0, bytes: 2400 });
+    during = { cards: plain(w.board.list()), work: plain(w.api.work()) };
+    return planner();
+  }] } });
+  await w.api.ensure();
+  await w.patrol();
+  const [plan] = during.cards;
+  assert.equal(plan.title, '书页茶席 · 后台推演');
+  assert.equal(plan.level, 'major');
+  assert.equal(plan.state, 'running');
+  assert.equal(plan.canCancel, true, '牌子上有「停止」');
+  assert.match(plan.stage, /^正在推演剧情（已思考 1,234 字） · \d+ 秒$/);
+  assert.equal(during.work.state, 'running');
+  assert.equal(during.work.stage, '正在推演剧情（已思考 1,234 字）');
+  assert.ok(w.seen.some((j) => j.why === 'start' && /等待模型回应/.test(j.stage)), '开工时先写「等待模型回应」');
+  const done = plain(w.board.list())[0];
+  assert.equal(done.state, 'done');
+  assert.match(done.result, /^推演完成（用时 \d+ 秒）$/);
+  const idle = plain(w.api.work());
+  assert.equal(idle.state, 'idle');
+  assert.match(idle.last, /^推演完成/);
+  assert.ok(idle.at > 0);
+
+  w.queue('patrol', patrol());
+  w.reply('她把茶杯推到你面前。');
+  await w.patrol();
+  const floor = w.chat.length - 1;
+  const tidy = plain(w.board.list()).find((j) => j.kind === 'patrol');
+  assert.equal(tidy.title, '书页茶席 · 后台整理');
+  assert.equal(tidy.level, 'minor');
+  assert.ok(tidy.result.startsWith('第 ' + floor + ' 楼已整理（用时'), tidy.result);
+  assert.ok(w.seen.some((j) => j.kind === 'patrol' && j.stage.startsWith('正在整理第 ' + floor + ' 楼')), '巡检牌写着整理哪一楼');
+  for (const j of w.seen) for (const text of [j.title, j.stage, j.result]) assert.ok(!SPOILER.test(text), '面具期的牌子出现了暗面字样：' + text);
+  for (const text of Object.values(plain(w.api.work()))) assert.ok(!SPOILER.test(String(text)), '面具期的工作状态出现了暗面字样');
+});
+
+test('可见性：失败的牌子写明原因、留着不撤并带「重试」；连败次数交给调度器，满 3 次写明自动暂停；重试解除暂停并立刻排队', async () => {
+  const w = world({ replies: { planner: [() => { throw timeout('模型响应超时（连续 180 秒没有收到新数据）'); }] } });
+  await w.api.ensure();
+  await assert.rejects(w.patrol(), (e) => e.streak === 1 && e.name === 'TimeoutError');
+  let card = plain(w.board.list())[0];
+  assert.equal(card.state, 'failed');
+  assert.equal(card.result, '模型响应超时（连续 180 秒没有收到新数据）');
+  assert.equal(card.keep, true, '失败的牌子不自动撤');
+  assert.deepEqual(card.actions, [{ id: 'retry', label: '重试' }]);
+  let state = plain(w.api.work());
+  assert.equal(state.state, 'failed');
+  assert.equal(state.retry, true);
+  assert.equal(state.streak, 1);
+  assert.equal(state.reason, '模型响应超时（连续 180 秒没有收到新数据）');
+
+  w.queue('planner', '我想想……', '还是没想好。');
+  await assert.rejects(w.patrol(), (e) => e.streak === 2 && /回复不是约定的 JSON/.test(e.message));
+  assert.ok(!w.board.list().some((j) => j.id === card.id), '下一次开跑撤掉上一张失败牌');
+  assert.ok(w.seen.some((j) => /第 2 次 · 上次回复格式不对，重问/.test(j.stage)), '格式重问写在阶段上');
+  card = plain(w.board.list()).find((j) => j.state === 'failed');
+  assert.match(card.result, /^回复不是约定的 JSON：.*（已连续失败 2 次，满 3 次自动暂停）$/);
+
+  w.queue('planner', () => { throw new Error('401 Unauthorized: invalid api key'); });
+  await assert.rejects(w.patrol(), (e) => e.streak === 3);
+  card = plain(w.board.list()).find((j) => j.state === 'failed');
+  assert.equal(card.result, '已连续失败 3 次，后台自动暂停：401 Unauthorized: invalid api key');
+
+  w.hookPauses['kuromaku-game/patrol'] = true;
+  state = plain(w.api.work());
+  assert.equal(state.state, 'paused');
+  assert.equal(state.retry, true);
+  assert.match(state.reason, /401 Unauthorized/);
+  assert.equal(w.board.act(card.id, 'retry'), true, '失败牌上的「重试」点得动');
+  assert.deepEqual(plain(w.controlCalls.slice(-2)), [['resume', 'patrol'], ['arm', 'patrol', 0]]);
+  assert.ok(!w.board.list().some((j) => j.id === card.id), '重试时撤掉失败牌');
+  delete w.hookPauses['kuromaku-game/patrol'];
+  state = plain(w.api.work());
+  assert.equal(state.state, 'idle');
+  assert.equal(state.streak, 0);
+  assert.equal(state.retry, false);
+});
+
+test('可见性：牌子上的「停止」只停这一次、不算失败；门控的牌子在面具期也是中性的，失败写明原因且正文照常', async () => {
+  const w = world({ replies: { planner: [(_input, req) => new Promise((_yes, no) => {
+    req.signal.addEventListener('abort', () => no(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })));
+    setTimeout(() => w.board.cancel(w.board.list()[0].id), 0);
+  })] } });
+  await w.api.ensure();
+  assert.deepEqual(plain(await w.patrol()), { did: [], stopped: true });
+  const stopped = plain(w.board.list())[0];
+  assert.equal(stopped.state, 'cancelled');
+  assert.equal(stopped.result, '已停止');
+  assert.equal(plain(w.api.work()).streak, 0, '用户停的不算连续失败');
+
+  w.queue('planner', planner());
+  await w.patrol();
+  w.queue('instant_gate', () => { throw new Error('502 Bad Gateway'); });
+  await w.send('夜梦，你就是幕后黑手吧，别再装了。');
+  assert.equal(w.api.phase('normal'), 'masked', '门控失败就放行，不改阶段');
+  const gate = plain(w.board.list()).find((j) => j.kind === 'gate');
+  assert.equal(gate.title, '书页茶席 · 稍候片刻');
+  assert.equal(gate.state, 'failed');
+  assert.equal(gate.result, '502 Bad Gateway；正文照常生成');
+  assert.equal(gate.keep, false, '门控失败的牌子照常自动撤');
+  w.queue('instant_gate', { intent: 'unmask', confidence: 'high' });
+  await w.send('夜梦，别装了，你就是始作俑者。');
+  const read = plain(w.board.list()).find((j) => j.kind === 'gate' && j.state === 'done');
+  assert.match(read.result, /^已读完这一轮发言（用时 \d+ 秒）$/);
+  assert.equal(w.api.phase('normal'), 'unmasked');
+  for (const j of w.seen.filter((x) => x.kind === 'gate')) for (const text of [j.title, j.stage, j.result]) assert.ok(!SPOILER.test(text), text);
 });

@@ -20,6 +20,23 @@
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
   }
   function n2(v) { return Math.round(v * 100) / 100; }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function clockText(at) { if (!at) return ''; var d = new Date(at); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+  function elapsedText(ms) { var s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? s + ' 秒' : Math.floor(s / 60) + ' 分 ' + pad2(s % 60) + ' 秒'; }
+
+  /*
+   * 面板顶上的工作状态（engine.work() 的公开投影，面具期的每一句由引擎换成中性说法）：
+   *   后台在干活：「正在推演剧情（已思考 1,234 字）· 已用 23 秒」；失败：「上次失败：<原因>（14:02）」+ 重试；
+   *   自动暂停：「后台已因连续失败暂停：<原因>」+ 重试；空闲：「空闲 · 上次：第 12 楼已整理（用时 41 秒）（14:05）」。
+   */
+  function workLine(w) {
+    if (!w) return '';
+    var at = w.at ? '（' + clockText(w.at) + '）' : '';
+    if (w.state === 'running') return w.stage + ' · 已用 ' + elapsedText(Date.now() - (w.since || Date.now())) + (w.more ? '（另有 ' + w.more + ' 项在跑）' : '');
+    if (w.state === 'paused') return '后台已因连续失败暂停' + (w.reason ? '：' + w.reason : '') + at;
+    if (w.state === 'failed') return '上次失败：' + w.reason + at;
+    return w.last ? '空闲 · 上次：' + w.last + at : '空闲';
+  }
 
   /* ---------- 画：怀表、礼帽、扑克、棋子 ---------- */
 
@@ -209,6 +226,17 @@
 
     function settings() { return engine.getSettings(); }
     function pub() { return engine.publicView('normal'); }
+    function work() { try { return typeof engine.work === 'function' ? engine.work() : null; } catch (_) { return null; } }
+    /*
+     * 状态条的骨架只随「在跑 / 失败 / 暂停 / 空闲」与有没有「重试」变；在跑时那行字（流式进度、每秒的用时）不进骨架，
+     * 由宿主每次重画后经 live() 就地改字：整块重画会让茶会小景的动画从头来、把正被按住的按钮换掉。
+     */
+    function workHtml(w) {
+      if (!w || w.state === 'idle' && !w.at && idle()) return '';
+      var state = w.state === 'running' ? 'busy' : w.state === 'idle' ? 'on' : 'bad';
+      return '<div class="rp-status rk-work" data-state="' + state + '"><i></i><span class="rk-work-text" data-live="work">' + (w.state === 'running' ? '' : esc(workLine(w))) + '</span>'
+        + (w.retry ? '<button type="button" class="rk-retry" data-k="work-retry">重试</button>' : '') + '</div>';
+    }
     function refresh() { if (!disposed) dock.refresh(NAME, true); }
     function idle() {
       var code = engine.reason();
@@ -281,7 +309,7 @@
 
     function body() {
       var v = pub(), p = copy.panel(v.phase), note = idle(), locked = !!note || !!busy;
-      var head = note ? '<p class="rp-note">' + esc(note) + '</p>' : '';
+      var head = (note ? '<p class="rp-note">' + esc(note) + '</p>' : '') + workHtml(work());
       if (!v.ready) return head + '<p class="rp-empty">读取中…</p>';
       if (v.phase === 'masked') {
         return head + '<figure class="rk-vignette" aria-hidden="true">' + TEA_VIGNETTE + '</figure>'
@@ -302,6 +330,7 @@
 
     function click(k, _el, ctx) {
       var panel = ctx && ctx.panel;
+      if (k === 'work-retry') { try { if (typeof engine.retry === 'function') engine.retry(); } catch (_) { /* 引擎自己记日志 */ } refresh(); return; }
       if (k === 'unmask') { confirm = 'unmask'; refresh(); return; }
       if (k === 'victory') { confirm = 'victory'; refresh(); return; }
       if (k === 'confirm-no') { confirm = ''; refresh(); return; }
@@ -342,16 +371,20 @@
 
     /* 自定义前端（沙箱）拿到的数据与能请求的动作：和原生面板同一份公开投影；面具期只有面具期的文案与「掀桌摊牌」。 */
     function view() {
-      var v = pub(), p = copy.panel(v.phase), actions = [];
+      var v = pub(), p = copy.panel(v.phase), actions = [], w = work();
       if (v.phase === 'masked') actions.push({ id: 'unmask', label: p.unmask, confirm: p.unmaskConfirm });
       else if (v.phase === 'unmasked') {
         actions.push({ id: 'declare', label: p.declare, input: true }, { id: 'accept', label: p.acceptQuote }, { id: 'drop', label: p.dropQuote },
           { id: 'victory', label: p.victory, confirm: victoryText(v.score) });
       }
+      if (w && w.retry) actions.push({ id: 'retry', label: '重试' });
+      /* work.since 是开工时刻（毫秒）：自定义前端自己算用时，这份数据不必每秒变一次。 */
       return { pack: { name: NAME, title: p.title || '' }, skin: v.phase === 'masked' ? 'tea' : 'chess', phase: v.phase, badge: p.badge || '',
-        notice: idle(), board: v, text: p, actions: actions };
+        notice: idle(), board: v, text: p, actions: actions,
+        work: w ? { state: w.state, title: w.title, stage: w.stage, since: w.since, reason: w.reason, at: w.at, last: w.last, streak: w.streak, limit: w.limit, paused: w.paused } : null };
     }
     async function act(id, input) {
+      if (id === 'retry') return { ok: typeof engine.retry === 'function' && !!engine.retry() };
       var note = idle();
       if (note) throw new Error(note);
       if (id === 'unmask') { await engine.unmask('panel'); return { phase: pub().phase }; }
@@ -390,21 +423,27 @@
         engine.saveSettings(next);
       },
       look: function () {
-        var v = pub(), p = copy.panel(v.phase), tea = v.phase === 'masked';
-        return { skin: tea ? 'tea' : 'chess', phase: v.phase, title: p.title || '', badge: p.badge || '', dim: !!idle(),
+        var v = pub(), p = copy.panel(v.phase), tea = v.phase === 'masked', w = work(), running = !!(w && w.state === 'running');
+        var state = running ? '（后台运行中）' : w && (w.state === 'failed' || w.state === 'paused') ? '（后台上次失败）' : '';
+        return { skin: tea ? 'tea' : 'chess', phase: v.phase, title: p.title || '', badge: p.badge || '', dim: !!idle(), busy: running,
           ball: tea ? TEA_BALL : chessBall(v.phase), ballBadge: v.phase === 'unmasked' && v.ready ? String(v.score) : '', badgeNeg: Number(v.score) < 0,
-          label: (p.title || '') + (p.badge ? ' · ' + p.badge : ''), icon: tea ? TEA_ICON : KING_ICON, width: tea ? 340 : 344 };
+          label: (p.title || '') + (p.badge ? ' · ' + p.badge : '') + state, icon: tea ? TEA_ICON : KING_ICON, width: tea ? 340 : 344 };
       },
       body: body,
+      /* 宿主每次重画后就地改的字（data-live）：工作状态那一行。 */
+      live: function () { return { work: workLine(work()) }; },
       click: click,
       fold: function () { confirm = ''; },
       view: view,
       act: act,
       subscribe: function (fn) {
-        return engine.onChange(function (reason) {
+        var stopChange = engine.onChange(function (reason) {
           if (reason === 'chat') { busy = ''; feedback = null; form = false; confirm = ''; }
           fn();
         });
+        /* 工作状态单独一路：开工、收工、每秒的用时都要刷一下球与状态条（骨架不变时宿主只就地改字）。 */
+        var stopWork = typeof engine.onWork === 'function' ? engine.onWork(function () { fn(); }) : null;
+        return function () { if (typeof stopChange === 'function') stopChange(); if (typeof stopWork === 'function') stopWork(); };
       }
     };
     var unregister = dock.register(provider);

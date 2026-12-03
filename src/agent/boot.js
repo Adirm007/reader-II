@@ -150,6 +150,10 @@
     var director = null;
     var kuromaku = null, kuromakuPanel = null, packDock = null;
     function promptRuntime() { var core = resolveCore(); return core && core.prompt || null; }
+    /* 浮窗每次重画都要问一遍，所以只读运行时存着的账号级设置（Skill 页配置默认就存在这里），不走 status() 那一整套。 */
+    function packFloatOff(name) {
+      try { var all = runtime.getSettings().settings, row = all && all[name]; return !!row && row.statusFloat === false; } catch (error) { return false; }
+    }
     var runtime = modules.createSkillRuntime({ env: env, kit: kit, llm: llm, vfs: vfs, agent: agent, registry: registry, journal: journal,
       jobs: jobs, prompt: promptRuntime, open: function (name) { if (ui) ui.open('skills', name); } });
     try {
@@ -198,9 +202,14 @@
         /* 助手窗口正停在导演页时不重复显示：那一页自己就有完整的进度与日志。 */
         isSuppressed: function (job) { return ui.isOpen() && ui.currentTab() === 'director' && ui.skillOwner() === job.owner; },
         getTheme: function () { return ui.theme(); },
-        getMode: function (job) { return director && job.owner === 'director' ? director.getSettings().floatMode : runtime.getSettings().floatMode; }
+        /* 行为包在自己的设置里把「工作状态浮窗」（statusFloat，黑幕默认开）关了：它的牌子不上浮窗（Skill 页与面板照常有状态）。导演不受影响。 */
+        getMode: function (job) {
+          if (job.owner !== 'director' && packFloatOff(job.owner)) return 'off';
+          return director && job.owner === 'director' ? director.getSettings().floatMode : runtime.getSettings().floatMode;
+        }
       });
       if (director) director.onChange(function (reason) { if (reason === 'settings') jobFloat.sync(); });
+      runtime.on('change', function () { jobFloat.sync(); });
     } catch (error) { env.console.warn('[ReaderII] 状态浮窗启动失败', error); }
     /* 行为包的悬浮球与面板（ui-packs.js）：通用包走默认排布或它自带的 ui/ 前端；黑幕登记自己的原生前端（童话茶会 / 黑白棋盘）。 */
     try {

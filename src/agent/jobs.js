@@ -12,6 +12,8 @@
    *
    * level：major 是用户发起或时间长的活（编纲、重构、归档），minor 是每轮都有的活（巡检）；浮窗可以只显示 major。
    * 结束的任务再留一小会儿（成功 4 秒、失败 12 秒），让人看得到结果，然后自己撤掉。
+   * 失败时可以留着不撤：job.fail(error, { keep: true, actions: [{ id, label, run }] })，牌子一直挂到用户关掉（或干活的一方 dismiss），
+   * 上面的按钮（比如「重试」）照样能点。
    */
   var modules = root.__ReaderIIModules = root.__ReaderIIModules || {};
   var LINGER_OK = 4000, LINGER_BAD = 12000, MAX_LINES = 30;
@@ -26,7 +28,8 @@
         id: job.id, owner: job.owner, kind: job.kind, level: job.level, title: job.title, stage: job.stage, detail: job.detail,
         step: job.step, steps: job.steps, state: job.state, result: job.result, startedAt: job.startedAt, endedAt: job.endedAt,
         lines: job.lines.slice(), canCancel: job.state === 'running' && typeof job.cancel === 'function', canOpen: typeof job.open === 'function',
-        actions: job.state === 'running' ? job.actions.map(function (item) { return { id: item.id, label: item.label }; }) : []
+        actions: job.state === 'running' || job.keep ? job.actions.map(function (item) { return { id: item.id, label: item.label }; }) : [],
+        keep: job.keep
       };
     }
 
@@ -41,13 +44,16 @@
       return timer;
     }
 
-    function finish(job, state, result) {
+    function finish(job, state, result, opts) {
       if (job.state !== 'running') return;
+      var o = opts && typeof opts === 'object' ? opts : {};
       job.state = state;
       job.result = String(result == null ? '' : result).slice(0, 300);
       job.endedAt = Date.now();
+      job.keep = o.keep === true;
+      if (o.actions !== undefined) job.actions = actions(o.actions);
       emit(job, 'end');
-      job.timer = later(function () { remove(job.id); }, state === 'done' ? LINGER_OK : LINGER_BAD);
+      if (!job.keep) job.timer = later(function () { remove(job.id); }, state === 'done' ? LINGER_OK : LINGER_BAD);
     }
 
     function remove(id) {
@@ -71,7 +77,7 @@
         owner: String(source.owner || ''), kind: String(source.kind || ''), level: source.level === 'minor' ? 'minor' : 'major',
         title: String(source.title || '后台任务').slice(0, 60), stage: String(source.stage || '').slice(0, 120), detail: String(source.detail || '').slice(0, 300),
         step: Math.max(0, Math.trunc(Number(source.step) || 0)), steps: Math.max(0, Math.trunc(Number(source.steps) || 0)),
-        state: 'running', result: '', startedAt: Date.now(), endedAt: 0, lines: [], actions: actions(source.actions),
+        state: 'running', result: '', startedAt: Date.now(), endedAt: 0, lines: [], actions: actions(source.actions), keep: false,
         cancel: typeof source.cancel === 'function' ? source.cancel : null, open: typeof source.open === 'function' ? source.open : null, timer: null
       };
       jobs.set(job.id, job);
@@ -95,7 +101,7 @@
           emit(job, 'update');
         },
         done: function (result) { finish(job, 'done', result); },
-        fail: function (error) { finish(job, 'failed', error && error.message || error); },
+        fail: function (error, opts) { finish(job, 'failed', error && error.message || error, opts); },
         cancelled: function (result) { finish(job, 'cancelled', result || '已停止'); },
         running: function () { return job.state === 'running'; }
       };
@@ -105,7 +111,7 @@
       start: start,
       act: function (id, actionId) {
         var job = jobs.get(id);
-        var action = job && job.state === 'running' && job.actions.find(function (item) { return item.id === actionId; });
+        var action = job && (job.state === 'running' || job.keep) && job.actions.find(function (item) { return item.id === actionId; });
         if (!action) return false;
         action.run();
         return true;

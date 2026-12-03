@@ -397,6 +397,19 @@
       }
       box.scrollTop = scroll;
     }
+    /*
+     * 原生前端里每秒都在变的几个字（计时、流式进度）：provider.live() 给 { 键: 文字 }，填进 [data-live="键"]，就地改字、不动骨架。
+     * 整块重画会让动画从头来、把正被按住的按钮换掉（按下与松开落在两个节点上，这一下点击就丢了）。
+     */
+    function patchLive(box, p) {
+      var map = null;
+      try { map = p.live(); } catch (error) { warn('前端实时字段 ' + p.name, error); return; }
+      if (!map || typeof map !== 'object') return;
+      Array.prototype.forEach.call(box.querySelectorAll('[data-live]'), function (el) {
+        var value = map[el.getAttribute('data-live')], text = value == null ? '' : String(value);
+        if (el.textContent !== text) el.textContent = text;
+      });
+    }
     function headHtml(look) {
       return (look.icon ? '<span class="rp-head-icon" aria-hidden="true">' + look.icon + '</span>' : '')
         + '<span class="rp-heading"><span class="rp-title">' + esc(look.title || '') + '</span>' + (look.badge ? '<span class="rp-badge">' + esc(look.badge) + '</span>' : '') + '</span>'
@@ -445,6 +458,7 @@
           + (ui.html && u.blocked === ui.version ? '<div class="rp-note is-bad">自定义前端试图离开沙箱页面，已停用；改好 ui/panel.html 后会自动重新加载。</div>' : '');
         var html = notes + (mode === 'native' ? p.body({ panel: u.panel }) : defaultBody(u));
         if (html !== u.bodySig) { swapHtml(u.body, html); u.bodySig = html; }
+        if (mode === 'native' && typeof p.live === 'function') patchLive(u.body, p);
       }
       placePanel(u);
       if (opening) { try { u.panel.focus({ preventScroll: true }); } catch (_) { /* ignore */ } }

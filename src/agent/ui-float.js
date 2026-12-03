@@ -42,10 +42,11 @@
     }
     function icon(name) { return theme ? theme.icon(name) : ''; }
 
+    /* getMode(job)：all 全部 ｜ major 只显示 major 与失败的 ｜ off 这一家的牌子一张都不显示（行为包自己的「工作状态浮窗」开关关了）。 */
     function visibleJobs() {
       return jobs.list().filter(function (job) {
-        var major = call('getMode', 'all', job) === 'major';
-        return !call('isSuppressed', false, job) && (!major || job.level === 'major' || job.state === 'failed');
+        var mode = call('getMode', 'all', job), major = mode === 'major';
+        return mode !== 'off' && !call('isSuppressed', false, job) && (!major || job.level === 'major' || job.state === 'failed');
       });
     }
 

@@ -28,6 +28,18 @@
   var RING = 24, MARKS = 40, GATED = 40;
   var JUDGE_WAIT_MS = 20000;
   var DEFAULT_LIMITS = { plannerMaxTokens: 12288, patrolMaxTokens: 6144, gateMaxTokens: 1024, timeoutSec: 180, gateTimeoutSec: 15 };
+  /* 巡检钩子连续失败满这么多次，运行时自动暂停它（清单 hooks[].failLimit 同一个数）。任务牌流式进度最多每 400 毫秒改一次，计时每秒走一格。 */
+  var FAIL_LIMIT = 3, STREAM_EMIT_MS = 400, TICK_MS = 1000;
+  /* 任务牌的说法：[标题后半, 阶段动作]。面具期一律中性（不出现「黑幕 / 胜点 / 棋盘 / 棋局」，也不说「编局 / 巡检」）。 */
+  var WORK_WORDS = {
+    planner: { masked: ['后台推演', '推演剧情'], open: ['编局', '编局'] },
+    patrol: { masked: ['后台整理', '整理第 {floor} 楼'], open: ['巡检', '巡检第 {floor} 楼'] },
+    gate: { masked: ['稍候片刻', '读取这一轮发言'], open: ['当轮门控', '判定这一轮发言'] },
+    judge: { masked: ['后台审阅', '审阅请求'], open: ['宣言裁决', '审题'] }
+  };
+  var WORK_ORDER = { planner: 0, judge: 1, patrol: 2, gate: 3 };
+  var STALE_TEXT = '楼层在等待期间被改动，这次结果作废（会按新内容重来）';
+  var GATE_LABEL = { none: '普通发言', unmask: '摘下面具', declaration_request: '宣言请求', confirm_quote: '确认报价', cancel_quote: '放弃报价', submit: '屈服', victory_claim: '胜利宣言', restart: '重新宣战' };
   var FACTS_SOFT = 20, FACTS_HARD = 30, MADNESS_SOFT = 10, CHERISHED_MAX = 16, GAPS_MAX = 12, NOTES_MAX = 6, CAST_MAX = 10;
   var VICTORY = 50;
   var SILENT_LINE = '（静默模式：她本轮不主动现身或来信，以上暗流照常由世界自然推进。）';
@@ -42,6 +54,12 @@
   function clamp(value, min, max, fallback) { var n = Math.trunc(Number(value)); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback; }
   function strings(value, limit, each) { return arr(value).map(function (item) { return str(item, each || 400); }).filter(Boolean).slice(0, limit || 20); }
   function pick(list, value, fallback) { return list.indexOf(value) >= 0 ? value : fallback; }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function fmtCount(value) { var f = modules.directorCore && modules.directorCore.formatCount; return f ? f(value) : String(Math.max(0, Math.trunc(Number(value) || 0))); }
+  function fmtElapsed(ms) { var s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? s + ' 秒' : Math.floor(s / 60) + ' 分 ' + pad2(s % 60) + ' 秒'; }
+  /* 面具期面向用户的状态句（含报错原文）最后再过一道：万一夹带了暗面字样，换成中性说法。 */
+  var SPOILER_RE = /黑幕|胜点|棋盘|棋局|编局|巡检|kuromaku[\w-]*/gi;
+  function neutral(text) { return String(text == null ? '' : text).replace(SPOILER_RE, function (w) { return w === '胜点' ? '点数' : '后台'; }); }
 
   /* ---------- 状态与 op（纯函数，重放时逐条再跑一遍，所以不读外部任何东西） ---------- */
 
@@ -390,7 +408,7 @@
   function withTimeout(promise, ms, controller) {
     var timer;
     return Promise.race([promise, new Promise(function (_yes, no) {
-      timer = setTimeout(function () { if (controller) controller.abort(); no(Object.assign(new Error('超时'), { name: 'TimeoutError' })); }, ms);
+      timer = setTimeout(function () { if (controller) controller.abort(); no(Object.assign(new Error('模型响应超时（' + Math.round(ms / 1000) + ' 秒）'), { name: 'TimeoutError', code: 'timeout' })); }, ms);
       if (timer && timer.unref) timer.unref();
     })]).finally(function () { clearTimeout(timer); });
   }
@@ -607,16 +625,161 @@
       var body = typeof file === 'string' && file.trim() ? file : copy.prompts()[name] || '';
       return body.split('${user.name}').join(kit.names().user);
     }
+    /*
+     * ---------- 后台活看得见：任务牌 + 面板状态 ----------
+     * 编局、巡检、门控、宣言裁决每发一次模型请求就在任务看板（jobs.js）上挂一张牌，状态浮窗与面板都读它：在做什么、
+     * 流式收到多少、用了多久、成了还是败了、败在哪。面具期的标题、阶段与结果一律中性（WORK_WORDS + neutral），报错原文照实写。
+     * 巡检与编局失败的牌留在浮窗里不自动撤（带「重试」），下一次开跑、重试、恢复或换聊天时撤掉。
+     * 连续失败次数按聊天自己记，抛给调度器的错误带 streak（与调度器同一口径），满 FAIL_LIMIT 次运行时自动暂停这个钩子。
+     */
+    var tasks = [], workers = new Set(), ticker = null, sticky = null;
+    var streaks = Object.create(null), failures = Object.create(null), lasts = Object.create(null);
+    function tellWork() { workers.forEach(function (fn) { try { fn('work'); } catch (_) { /* 界面自己的错 */ } }); }
+    function maskedTitle() { try { return copy.panel('masked').title || '书页茶席'; } catch (_) { return '书页茶席'; } }
+    function words(t) { return WORK_WORDS[t.role][t.phase === 'masked' ? 'masked' : 'open']; }
+    function workTitle(t) { return (t.phase === 'masked' ? maskedTitle() : '黑幕') + ' · ' + words(t)[0]; }
+    function progressText(t) {
+      var p = t.progress, bits = t.attempt > 1 ? ['第 ' + t.attempt + ' 次'] : [];
+      if (!p || !(p.bytes || p.reasoningChars || p.textChars)) bits.push(t.attempt > 1 ? '上次回复格式不对，重问' : '等待模型回应');
+      else if (p.phase === 'thinking' || p.reasoningChars > 0 && !p.textChars) bits.push('已思考 ' + fmtCount(p.reasoningChars) + ' 字');
+      else if (p.textChars > 0) bits.push('已输出 ' + fmtCount(p.textChars) + ' 字');
+      else bits.push('已接收 ' + fmtCount(p.bytes) + ' 字节');
+      return bits.join(' · ');
+    }
+    function stageCore(t) {
+      var text = '正在' + words(t)[1].replace('{floor}', t.floor) + '（' + progressText(t) + '）';
+      return t.phase === 'masked' ? neutral(text) : text;
+    }
+    function stageOf(t) { return stageCore(t) + ' · ' + fmtElapsed(Date.now() - t.startedAt); }
+    function took(t) { return '用时 ' + fmtElapsed(Date.now() - t.startedAt); }
+    function begin(role, phase, opts) {
+      var o = opts || {};
+      var t = { chat: owner().key, role: role, phase: phase, floor: o.floor == null ? '' : o.floor, startedAt: Date.now(), attempt: 1, progress: null,
+        card: null, emitAt: 0, controller: o.controller || null, stopped: false, ended: false };
+      if (deps.jobs && typeof deps.jobs.start === 'function') {
+        try {
+          t.card = deps.jobs.start({ owner: NAME, kind: role, title: workTitle(t), stage: stageOf(t), level: role === 'planner' || role === 'judge' ? 'major' : 'minor',
+            cancel: t.controller ? function () { t.stopped = true; t.controller.abort(); } : null,
+            open: function () { if (deps.open) deps.open(NAME); } });
+        } catch (_) { t.card = null; }
+      }
+      tasks.push(t);
+      tick();
+      tellWork();
+      return t;
+    }
+    function restage(t) { if (t.card && !t.ended) { try { t.card.update({ stage: stageOf(t) }); } catch (_) { /* 看板自己的错 */ } } }
+    function streamed(t, p) {
+      if (!t || t.ended) return;
+      t.progress = { phase: str(p && p.phase), reasoningChars: Number(p && p.reasoningChars) || 0, textChars: Number(p && p.textChars) || 0, bytes: Number(p && p.bytes) || 0 };
+      var now = Date.now();
+      if (now - t.emitAt < STREAM_EMIT_MS) return;
+      t.emitAt = now;
+      restage(t);
+    }
+    /* 有活在跑就每秒走一格：牌子上的用时（不流式的连接没有进度，也看得出它还在等），面板跟着刷新。 */
+    function tick() {
+      if (ticker || disposed || !tasks.length) return;
+      ticker = setTimeout(function () {
+        ticker = null;
+        tasks.forEach(restage);
+        if (tasks.length) { tellWork(); tick(); }
+      }, TICK_MS);
+      if (ticker && ticker.unref) ticker.unref();
+    }
+    function finishTask(t, state, text, extra) {
+      if (!t || t.ended) return '';
+      t.ended = true;
+      tasks = tasks.filter(function (x) { return x !== t; });
+      var line = str(text, 280) || (state === 'done' ? '完成' : state === 'failed' ? '失败' : '已停止');
+      if (t.phase === 'masked') line = neutral(line);
+      if (state === 'done' || state === 'failed') lasts[t.chat] = { ok: state === 'done', at: Date.now(), text: line, role: t.role };
+      if (t.card) {
+        try {
+          if (state === 'done') t.card.done(line);
+          else if (state === 'failed') t.card.fail(line, extra);
+          else t.card.cancelled(line);
+        } catch (_) { /* 看板自己的错 */ }
+      }
+      tellWork();
+      return line;
+    }
+    function doneText(t) {
+      var masked = t.phase === 'masked';
+      var what = t.role === 'planner' ? (masked ? '推演完成' : '编局完成') : t.role === 'patrol' ? '第 ' + t.floor + ' 楼' + (masked ? '已整理' : '巡检完成') : '完成';
+      return what + '（' + took(t) + '）';
+    }
+    /* 失败原因：报错原文照实写；连接本身就不可用的，补一句走的是哪条连接。 */
+    function explain(role, error) {
+      if (error && error.name === 'AbortError') return '已停止';
+      var text = str(error && error.message || error, 220).replace(/\s+/g, ' ') || '未知错误';
+      if (error && (error.name === 'TimeoutError' || error.code === 'timeout') && text.indexOf('超时') < 0) text = '连接超时：' + text;
+      var r = null;
+      try { r = route(role); } catch (_) { r = null; }
+      if (r && !r.usable) text += '（模型连接不可用：' + (r.hops.join(' → ') || r.label) + '）';
+      return text;
+    }
+    function withStreak(error, n) {
+      var e = error && typeof error === 'object' ? error : new Error(String(error));
+      try { e.streak = n; } catch (_) { /* 冻结的错误对象 */ }
+      return e;
+    }
+    function hookPaused() {
+      try {
+        var cfg = deps.runtime && typeof deps.runtime.getSettings === 'function' ? deps.runtime.getSettings() : null;
+        return !!(cfg && cfg.hookPauses && cfg.hookPauses[NAME + '/patrol']);
+      } catch (_) { return false; }
+    }
+    function dropSticky(chat) {
+      if (!sticky || chat && sticky.chat !== chat) return;
+      var id = sticky.id;
+      sticky = null;
+      try { if (deps.jobs && typeof deps.jobs.dismiss === 'function') deps.jobs.dismiss(id); } catch (_) { /* 已撤 */ }
+    }
+    function forgetFailures() {
+      streaks = Object.create(null); failures = Object.create(null);
+      Object.keys(lasts).forEach(function (k) { if (lasts[k] && !lasts[k].ok) delete lasts[k]; });
+      dropSticky();
+    }
+    /* 「重试」（失败牌、面板）：连续失败从头计，解除自动暂停，立刻排一次巡检（要编局的会接着编）。 */
+    function retry() {
+      if (!owner().key) return false;
+      forgetFailures();
+      try { if (deps.runtime && deps.runtime.control) deps.runtime.control(NAME).resume('patrol'); } catch (error) { warn('恢复巡检', error); }
+      armPatrol(0);
+      tellWork();
+      return true;
+    }
+    /* 面板与自定义前端看的工作状态（公开投影；面具期每一句都是中性的）。 */
+    function workView() {
+      var key = owner().key, masked = currentPhase('normal') === 'masked', paused = hookPaused();
+      var mine = tasks.filter(function (t) { return t.chat === key; }).sort(function (a, b) { return WORK_ORDER[a.role] - WORK_ORDER[b.role] || a.startedAt - b.startedAt; });
+      var t = mine[0], fail = key ? failures[key] : null, last = key ? lasts[key] : null;
+      var out = { state: 'idle', title: '', stage: '', since: 0, more: Math.max(0, mine.length - 1), reason: '', at: 0,
+        streak: key ? streaks[key] || 0 : 0, limit: FAIL_LIMIT, paused: paused, retry: false, last: '' };
+      if (t) { out.state = 'running'; out.title = workTitle(t); out.stage = stageCore(t); out.since = t.startedAt; }
+      else if (paused) { out.state = 'paused'; out.reason = fail ? fail.reason : ''; out.at = fail ? fail.at : 0; }
+      else if (fail) { out.state = 'failed'; out.reason = fail.reason; out.at = fail.at; }
+      else if (last && !last.ok) { out.state = 'failed'; out.reason = last.text; out.at = last.at; }
+      else if (last) { out.at = last.at; out.last = last.text; }
+      out.retry = !!key && !t && (paused || !!fail) && !reason();
+      if (masked) ['title', 'stage', 'reason', 'last'].forEach(function (k) { out[k] = neutral(out[k]); });
+      return out;
+    }
+
     async function ask(role, name, input, opts) {
       opts = opts || {};
-      var cfg = limits();
+      var cfg = limits(), task = opts.task || null;
       var maxTokens = opts.maxTokens || (role === 'planner' ? cfg.plannerMaxTokens : role === 'gate' ? cfg.gateMaxTokens : cfg.patrolMaxTokens);
       var timeoutMs = opts.timeoutMs || (role === 'gate' ? cfg.gateTimeoutMs : cfg.timeoutMs);
       var messages = [{ role: 'system', content: prompt(name) }, { role: 'user', content: JSON.stringify(input, null, 1) }];
       var problem = '';
       for (var attempt = 0; attempt < (opts.retries == null ? 2 : opts.retries + 1); attempt++) {
+        if (task) { task.attempt = attempt + 1; task.progress = null; restage(task); }
+        /* 一律流式：能流式的连接边收边报进度（思考、输出了多少字），timeoutMs 变成空闲超时；别的连接照旧整份返回。 */
         var raw = await llm.chatTask({ kind: 'skill/' + NAME + '/' + role, messages: messages, maxTokens: maxTokens, timeoutMs: timeoutMs,
-          retries: 0, signal: opts.signal, generationId: 'reader-kuromaku-' + name });
+          retries: 0, signal: opts.signal, generationId: 'reader-kuromaku-' + name, stream: true,
+          onStream: function (progress) { streamed(task, progress); } });
         try { return parseJson(raw); } catch (error) {
           problem = error.message;
           messages = messages.concat([{ role: 'assistant', content: String(raw || '') }, { role: 'user', content: modules.promptText('prompt.retry.format', { error: problem }, NAME) + '\n' + problem }]);
@@ -721,15 +884,18 @@
       if (s.needPlanner && s.phase !== 'submitted' && s.phase !== 'defeated') return true;
       return tail >= 0 && !patrolled(v, tail);
     }
-    function job(phase, title) {
-      if (phase === 'masked' || !deps.jobs) return null;
-      try { return deps.jobs.start({ owner: NAME, kind: 'patrol', title: title, level: 'minor', open: function () { if (deps.open) deps.open(NAME); } }); } catch (_) { return null; }
-    }
+    /*
+     * 一次巡检任务里每发一次模型请求挂一张牌（巡检、编局各一张）。牌上的「停止」只停这一次（不算失败）；
+     * 调度器那边的中止（换聊天、暂停）照常往上抛。真失败：牌子留着带「重试」，错误带上连续失败次数交给调度器。
+     */
     async function runPatrol(ctx, ops) {
-      var signal = ops && ops.signal, check = ops && ops.check || function () {};
+      var outer = ops && ops.signal, check = ops && ops.check || function () {};
       var s = await ensureBase();
       if (!s) return { skipped: 'nochat' };
-      var card = null, did = [];
+      var key = s.key, did = [], t = null, ctl = new AbortController(), signal = ctl.signal;
+      function link() { ctl.abort(); }
+      if (outer) { if (outer.aborted) ctl.abort(); else if (outer.addEventListener) outer.addEventListener('abort', link); }
+      dropSticky(key);
       try {
         for (var round = 0; round < 3; round++) {
           check();
@@ -738,46 +904,66 @@
           if (top.phase === 'defeated' && !top.justDefeated) break;
           if (top.needPlanner && top.planReason === 'init' && top.phase === 'masked') {
             /* 首次激活：先编局（可吞噬一次导演大纲），锚在当前最后一个 AI 楼，那一楼就算巡检过了。 */
-            card = card || job(top.phase, '黑幕 · 编局');
+            t = begin('planner', top.phase, { controller: ctl });
             var absorbed = await absorbOutline(top);
-            var planned = normalizePlanner(await ask('planner', 'planner', plannerInput(top, v, absorbed), { signal: signal }));
+            var planned = normalizePlanner(await ask('planner', 'planner', plannerInput(top, v, absorbed), { signal: signal, task: t }));
             check();
-            await commit(tail, 0, 'planner', { kind: 'planner', result: planned, reason: 'init', floor: tail, absorbed: absorbed ? absorbed.meta : null, at: Date.now() }, tail >= 0 ? turns.anchorOf(v, tail) : null);
+            var first = await commit(tail, 0, 'planner', { kind: 'planner', result: planned, reason: 'init', floor: tail, absorbed: absorbed ? absorbed.meta : null, at: Date.now() }, tail >= 0 ? turns.anchorOf(v, tail) : null);
+            finishTask(t, first ? 'done' : 'cancelled', first ? doneText(t) : STALE_TEXT);
+            t = null;
             did.push('planner');
             continue;
           }
           if (tail >= 0 && !patrolled(v, tail) && (top.phase !== 'defeated' || top.justDefeated)) {
             var expect = turns.anchorOf(v, tail), prior = normalizeState(latest(s.data, v, tail - 1).state);
-            card = card || job(prior.phase, '黑幕 · 巡检');
-            if (card) card.update({ stage: '巡检第 ' + tail + ' 楼' });
-            var result = normalizePatrol(await ask('patrol', 'patrol', patrolInput(prior, v, tail), { signal: signal }));
+            t = begin('patrol', prior.phase, { controller: ctl, floor: tail });
+            var result = normalizePatrol(await ask('patrol', 'patrol', patrolInput(prior, v, tail), { signal: signal, task: t }));
             check();
             var entry = await commit(tail, 0, 'patrol', { kind: 'patrol', result: result, floor: tail, at: Date.now() }, expect);
+            finishTask(t, entry ? 'done' : 'cancelled', entry ? doneText(t) : STALE_TEXT);
+            t = null;
             did.push(entry ? 'patrol' : 'stale');
             if (!entry) break;
             continue;
           }
           var head = latest(s.data, v, v.lastVisible()), now = normalizeState(head.state);
           if (now.needPlanner && (now.phase === 'masked' || now.phase === 'unmasked')) {
-            card = card || job(now.phase, '黑幕 · 编局');
-            if (card) card.update({ stage: '编局' });
+            t = begin('planner', now.phase, { controller: ctl });
             var absorb2 = now.planReason === 'init' ? await absorbOutline(now) : null;
-            var plan = normalizePlanner(await ask('planner', 'planner', plannerInput(now, v, absorb2), { signal: signal }));
+            var plan = normalizePlanner(await ask('planner', 'planner', plannerInput(now, v, absorb2), { signal: signal, task: t }));
             check();
             var rank = (head.rank || 0) === 1 ? 2 : head.rank || 0;
             var committed = await commit(head.floor, rank, 'planner', { kind: 'planner', result: plan, reason: now.planReason === 'replan' && now.activeGame ? 'replan' : now.planReason || 'replan',
               floor: head.floor, absorbed: absorb2 ? absorb2.meta : null, at: Date.now() }, head.floor >= 0 ? { contentHash: head.contentHash, tailHash: head.tailHash } : null);
+            finishTask(t, committed ? 'done' : 'cancelled', committed ? doneText(t) : STALE_TEXT);
+            t = null;
             did.push(committed ? 'planner' : 'stale');
             if (!committed) break;
             continue;
           }
           break;
         }
-        if (card) card.done(did.join(' → ') || '无事');
       } catch (error) {
-        if (card) { if (signal && signal.aborted) card.cancelled('已停止'); else card.fail(String(error && error.message || error)); }
-        throw error;
+        if (signal.aborted || error && error.name === 'AbortError') {
+          finishTask(t, 'cancelled', '已停止');
+          if (t && t.stopped && !(outer && outer.aborted)) return { did: did, stopped: true };
+          throw withStreak(error, streaks[key] || 0);
+        }
+        var n = (streaks[key] || 0) + 1, why = explain(t ? t.role : 'patrol', error), halt = n >= FAIL_LIMIT;
+        streaks[key] = n;
+        failures[key] = { at: Date.now(), reason: why, streak: n };
+        if (!t) t = begin('patrol', currentPhase('normal'), {});
+        var card = t.card;
+        finishTask(t, 'failed', halt ? '已连续失败 ' + n + ' 次，后台自动暂停：' + why : why + (n > 1 ? '（已连续失败 ' + n + ' 次，满 ' + FAIL_LIMIT + ' 次自动暂停）' : ''),
+          { keep: true, actions: [{ id: 'retry', label: '重试', run: function () { retry(); } }] });
+        if (card) sticky = { chat: key, id: card.id };
+        throw withStreak(error, n);
+      } finally {
+        if (outer && outer.removeEventListener) outer.removeEventListener('abort', link);
       }
+      streaks[key] = 0;
+      failures[key] = null;
+      tellWork();
       var after = effective('normal');
       return { did: did, phase: after ? after.phase : 'masked', score: after && after.phase !== 'masked' ? after.score : undefined };
     }
@@ -796,13 +982,47 @@
       });
     }
     async function judge(state, proposal, opts, signal) {
-      var v = view();
-      var raw = await ask('patrol', 'declaration_judge', Object.assign(boardForModel(state), {
-        user: kit.names().user, currentScore: state.score, userConfirmedPrice: opts.userConfirmedPrice === true,
-        maxBudget: Number.isFinite(opts.maxBudget) ? opts.maxBudget : opts.maxBudget === Infinity ? '不设上限' : null, declarationProposal: proposal,
-        factsLedger: state.factsLedger, cherishedThings: state.cherishedThings, recentStory: storyFloors(v, v.lastVisible(), 4, 1500)
-      }), { signal: signal });
-      return settleJudge(raw, state.score, opts);
+      var v = view(), controller = new AbortController();
+      function link() { controller.abort(); }
+      if (signal) { if (signal.aborted) controller.abort(); else if (signal.addEventListener) signal.addEventListener('abort', link); }
+      var t = begin('judge', state.phase, { controller: controller });
+      try {
+        var raw = await ask('patrol', 'declaration_judge', Object.assign(boardForModel(state), {
+          user: kit.names().user, currentScore: state.score, userConfirmedPrice: opts.userConfirmedPrice === true,
+          maxBudget: Number.isFinite(opts.maxBudget) ? opts.maxBudget : opts.maxBudget === Infinity ? '不设上限' : null, declarationProposal: proposal,
+          factsLedger: state.factsLedger, cherishedThings: state.cherishedThings, recentStory: storyFloors(v, v.lastVisible(), 4, 1500)
+        }), { signal: controller.signal, task: t });
+        var verdict = settleJudge(raw, state.score, opts);
+        finishTask(t, 'done', (verdict.decision === 'approved' ? '已成交 · ' + verdict.cost + ' 胜点' : verdict.decision === 'quoted' ? '开价 ' + verdict.cost + ' 胜点，待确认' : '已驳回')
+          + '（' + took(t) + '）');
+        return verdict;
+      } catch (error) {
+        if (t.stopped || controller.signal.aborted) finishTask(t, 'cancelled', '已停止');
+        else finishTask(t, 'failed', explain('patrol', error));
+        throw error;
+      } finally {
+        if (signal && signal.removeEventListener) signal.removeEventListener('abort', link);
+      }
+    }
+    /* 当轮门控（发言时与助手开跑前）：短的硬超时兜底，牌子上的「停止」就是当场放行；失败不拦正文。 */
+    async function askGate(input, phase) {
+      var cfg = limits(), controller = new AbortController(), r = route('gate');
+      var t = begin('gate', phase, { controller: controller });
+      if (!r.usable) {
+        finishTask(t, 'failed', '模型连接不可用（' + (r.hops.join(' → ') || r.label) + '），这一轮没有读取；正文照常生成');
+        return null;
+      }
+      try {
+        var verdict = normalizeGate(await withTimeout(ask('gate', 'instant_gate', input,
+          { signal: controller.signal, maxTokens: cfg.gateMaxTokens, timeoutMs: cfg.gateTimeoutMs, retries: 0, task: t }), cfg.gateTimeoutMs, controller));
+        finishTask(t, 'done', (phase === 'masked' ? '已读完这一轮发言' : '判定：' + (GATE_LABEL[verdict.intent] || verdict.intent)
+          + (verdict.intent !== 'none' && verdict.confidence !== 'high' ? '（把握不足，不处理）' : '')) + '（' + took(t) + '）');
+        return verdict;
+      } catch (error) {
+        if (t.stopped) finishTask(t, 'cancelled', '已放行，正文照常生成');
+        else finishTask(t, 'failed', explain('gate', error) + '；正文照常生成');
+        throw error;
+      }
     }
     async function gateFloor(floor, source) {
       if (!activeHere()) return null;
@@ -812,13 +1032,12 @@
       if (floor < 0 || v.role(floor) !== 'user' || gated(v, floor)) return null;
       var state = normalizeState(latest(s.data, v, floor).state), text = v.text(floor);
       if (!prefilter(state, text)) return null;
-      if (!route('gate').usable) return null;
-      var cfg = limits(), controller = new AbortController(), result;
+      var result;
       try {
-        result = normalizeGate(await withTimeout(ask('gate', 'instant_gate', { phase: state.phase, currentScore: state.score, hasPendingQuote: !!state.pendingQuote,
-          pendingQuote: state.pendingQuote ? { cost: state.pendingQuote.cost, exactText: state.pendingQuote.exactText } : null, userInput: text },
-          { signal: controller.signal, maxTokens: cfg.gateMaxTokens, timeoutMs: cfg.gateTimeoutMs, retries: 0 }), cfg.gateTimeoutMs, controller));
-      } catch (error) { if (error && error.name !== 'TimeoutError') warn('门控', error); return null; }
+        result = await askGate({ phase: state.phase, currentScore: state.score, hasPendingQuote: !!state.pendingQuote,
+          pendingQuote: state.pendingQuote ? { cost: state.pendingQuote.cost, exactText: state.pendingQuote.exactText } : null, userInput: text }, state.phase);
+      } catch (error) { if (error && error.name !== 'TimeoutError' && error.name !== 'AbortError') warn('门控', error); return null; }
+      if (!result) return null;
       await remember(v, floor, result.intent);
       if (result.confidence !== 'high' || result.intent === 'none') return null;
       var expect = turns.anchorOf(v, floor);
@@ -935,13 +1154,11 @@
     async function beforeAssistantRun(payload) {
       if (!activeHere() || !payload || typeof payload.input !== 'string') { syncAssistantTool(); return; }
       var s = await ensureBase(), v = view(), state = normalizeState(latest(s.data, v, v.lastVisible()).state);
-      if (state.phase === 'masked' && prefilter(state, payload.input) && route('gate').usable) {
+      if (state.phase === 'masked' && prefilter(state, payload.input)) {
         try {
-          var cfg = limits(), controller = new AbortController();
-          var verdict = normalizeGate(await withTimeout(ask('gate', 'instant_gate', { phase: 'masked', currentScore: state.score, hasPendingQuote: false, userInput: payload.input },
-            { signal: controller.signal, maxTokens: cfg.gateMaxTokens, timeoutMs: cfg.gateTimeoutMs, retries: 0 }), cfg.gateTimeoutMs, controller));
-          if (verdict.intent === 'unmask' && verdict.confidence === 'high') await actions.unmask('assistant');
-        } catch (error) { if (error && error.name !== 'TimeoutError') warn('助手门控', error); }
+          var verdict = await askGate({ phase: 'masked', currentScore: state.score, hasPendingQuote: false, userInput: payload.input }, 'masked');
+          if (verdict && verdict.intent === 'unmask' && verdict.confidence === 'high') await actions.unmask('assistant');
+        } catch (error) { if (error && error.name !== 'TimeoutError' && error.name !== 'AbortError') warn('助手门控', error); }
       }
       syncAssistantTool();
     }
@@ -987,7 +1204,9 @@
       ownJob: true, debounceMs: 1500,
       ready: async function () { await ensure(); return hasWork(); },
       idle: function () { return !generating; },
-      run: function (ctx, ops) { return runPatrol(ctx, ops); }
+      run: function (ctx, ops) { return runPatrol(ctx, ops); },
+      /* Skill 页点「恢复」：连续失败从头计、撤掉失败牌，按现状补跑一次。 */
+      resume: function () { forgetFailures(); tellWork(); armPatrol(300); }
     };
     function armPatrol(delay) {
       try { if (deps.runtime && deps.runtime.control) deps.runtime.control(NAME).arm('patrol', delay); } catch (error) { warn('排队巡检', error); }
@@ -1005,11 +1224,12 @@
           { key: 'plannerMaxTokens', type: 'number', label: '编局最大输出（tokens）', default: DEFAULT_LIMITS.plannerMaxTokens, min: 1024, max: 65536 },
           { key: 'patrolMaxTokens', type: 'number', label: '巡检与裁决最大输出（tokens）', default: DEFAULT_LIMITS.patrolMaxTokens, min: 512, max: 65536 },
           { key: 'gateMaxTokens', type: 'number', label: '当轮门控最大输出（tokens）', default: DEFAULT_LIMITS.gateMaxTokens, min: 128, max: 32768 },
-          { key: 'timeoutSec', type: 'number', label: '后台请求超时（秒）', default: DEFAULT_LIMITS.timeoutSec, min: 15, max: 900, hint: '用于编局、每轮巡检与宣言审题裁决' },
-          { key: 'gateTimeoutSec', type: 'number', label: '当轮门控超时（秒）', default: DEFAULT_LIMITS.gateTimeoutSec, min: 3, max: 300, hint: '发言当轮命中关键词时的快速意图判定上限，超时自动放行不阻塞出文' }
+          { key: 'timeoutSec', type: 'number', label: '后台请求超时（秒）', default: DEFAULT_LIMITS.timeoutSec, min: 15, max: 900, hint: '用于编局、每轮巡检与宣言审题裁决；能流式接收的连接按「连续这么久没有收到新数据」计' },
+          { key: 'gateTimeoutSec', type: 'number', label: '当轮门控超时（秒）', default: DEFAULT_LIMITS.gateTimeoutSec, min: 3, max: 300, hint: '发言当轮命中关键词时的快速意图判定上限，超时自动放行不阻塞出文' },
+          { key: 'statusFloat', type: 'switch', label: '工作状态浮窗', default: true, hint: '后台干活时在页面上挂一张进度牌：在做什么、用了多久、成败与失败原因；关掉后只在面板与本页看得到' }
         ],
         models: { planner: { follow: 'director' }, patrol: { follow: 'director_judge' }, gate: { follow: 'patrol' } },
-        hooks: [{ id: 'patrol', label: '巡检与编局', on: 'after_reply', mode: 'background', per: 'round', debounceMs: 1500, concurrency: 'queue', failLimit: 3,
+        hooks: [{ id: 'patrol', label: '巡检与编局', on: 'after_reply', mode: 'background', per: 'round', debounceMs: 1500, concurrency: 'queue', failLimit: FAIL_LIMIT,
             rearm: REARM, hold: ['GENERATION_STARTED'], steps: [] },
           { id: 'gate', label: '当轮门控', on: 'user_message', mode: 'blocking', steps: [] }],
         actions: [{ id: 'patrol', label: '立即巡检', steps: [] }, { id: 'replan', label: '重新编局', steps: [] }]
@@ -1060,7 +1280,7 @@
       var stop = deps.onHost ? deps.onHost(name, fn) : kit.on(name, fn);
       if (stop) stops.push(stop);
     }
-    onHost('CHAT_CHANGED', function () { generating = false; ensure(); syncAssistantTool(); tell('chat'); });
+    onHost('CHAT_CHANGED', function () { generating = false; dropSticky(); ensure(); syncAssistantTool(); tell('chat'); tellWork(); });
     onHost('GENERATION_STARTED', function (type, _o, dry) { if (!dry) { generating = true; genType = type || 'normal'; } });
     onHost('GENERATION_ENDED', function () { generating = false; tell('generated'); });
     onHost('GENERATION_STOPPED', function () { generating = false; });
@@ -1093,6 +1313,8 @@
       });
     });
     if (deps.registry && typeof deps.registry.on === 'function') stops.push({ stop: deps.registry.on('run:prepare', beforeAssistantRun) });
+    /* 运行时的设置变了（自动暂停写进 hookPauses、Skill 页点了恢复）：面板上的工作状态跟着变。 */
+    if (deps.runtime && typeof deps.runtime.on === 'function') { try { stops.push(deps.runtime.on('change', function () { tellWork(); })); } catch (_) { /* 没有事件 */ } }
 
     copy.setPhaseSource(function (type) { return currentPhase(type || generationType()); });
     try { host[BRIDGE_KEY] = bridge; } catch (error) { warn('桥', error); }
@@ -1118,10 +1340,15 @@
       getSettings: getSettings, saveSettings: saveSettings, registerSlot: registerSlot,
       setPanel: function (on) { return saveSettings({ panel: on !== false }); },
       onChange: function (fn) { listeners.add(fn); return function () { listeners.delete(fn); }; },
+      /* 后台活的状态（面板顶上那一行与自定义前端的 work）：单独一路通知，流式进度与每秒计时不去惊动 onChange 的订阅者。 */
+      work: workView, retry: retry,
+      onWork: function (fn) { workers.add(fn); return function () { workers.delete(fn); }; },
       /* 测试与排错用：当前聊天的原始数据（含暗面字段，不给界面）。 */
       _debug: { data: function () { return session && clone(session.data); }, effective: effective, gate: gateFloor, patrol: runPatrol, applyOp: applyOp },
       dispose: function () {
         disposed = true;
+        if (ticker) { clearTimeout(ticker); ticker = null; }
+        workers.clear();
         stops.forEach(function (s) { try { if (s && s.stop) s.stop(); else if (typeof s === 'function') s(); } catch (_) { /* ignore */ } });
         try { if (deps.runtime) deps.runtime.control(NAME).release(SLOT_KEY); } catch (_) { /* ignore */ }
         if (removePackage) try { removePackage(); } catch (_) { /* ignore */ }
