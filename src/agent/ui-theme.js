@@ -25,10 +25,12 @@
   var PANEL_ID = 'reader-core-panel';
   /* 后台任务的状态浮窗（ui-float.js）。它有自己的根：平时挂在酒馆页面上，不带遮罩，所以不能并进上面两个界面共用的根规则里。 */
   var FLOAT_ID = 'reader-agent-float';
-  var KURO_ID = 'reader-kuromaku-board';
+  /* 行为包的悬浮球与面板（ui-packs.js）：整屏透明层，同样不带遮罩。 */
+  var DOCK_ID = 'reader-pack-dock';
 
   var FONT = '"PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif';
   var KAI = '"LXGW WenKai","Kaiti SC","STKaiti","KaiTi",' + FONT;
+  var SERIF = '"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif';
   var MONO = 'ui-monospace,"Cascadia Code","SF Mono",Consolas,"Liberation Mono",monospace';
   /*
    * 文本类控件；复选框与隐藏域不在内。用 :where() 是为了不给它自己添优先级：整条规则只凭根节点的 id 压过酒馆，
@@ -49,6 +51,8 @@
       + '" numOctaves="3" seed="' + seed + '" stitchTiles="stitch"/><feColorMatrix values="' + matrix + '"/></filter><rect width="100%" height="100%" filter="url(#n)"/></svg>');
   }
 
+  /* 确认卡（红心牌）角上的花色。 */
+  var PIP_HEART = svgUrl('<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5 -5 10 10"><path d="M0 4.6-3.9.7C-5.4-.8-4.6-3.8-2.3-3.8-1.2-3.8-.5-3.1 0-2.3.5-3.1 1.2-3.8 2.3-3.8 4.6-3.8 5.4-.8 3.9.7z" fill="#a12a27"/></svg>');
   var CAFE_GRAIN = noise('.8', 7, '0 0 0 0 .36  0 0 0 0 .26  0 0 0 0 .16  0 0 0 .06 0');
   var INK_FIBER = noise('.012 .09', 3, '0 0 0 0 .45  0 0 0 0 .4  0 0 0 0 .3  0 0 0 .09 0');
   var WOOD = 'repeating-linear-gradient(90deg,rgba(0,0,0,.06) 0 3px,transparent 3px 11px),linear-gradient(180deg,#5a3622,#3b2418 45%,#2a1a12)';
@@ -718,78 +722,211 @@
       + '{F} .rf-btn{min-height:38px;padding:6px 14px;font-size:13px}'
       + '}',
     '@media (prefers-reduced-motion:reduce){{R} *,{R} *::before,{R} *::after,{F} *,{F} *::before,{F} *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}',
-    /* ---------- 黑幕面板（ui-kuromaku.js）：默认隐藏；三套主题沿用上面的变量。咖啡馆羊皮纸与烫金、盛夏的海蓝玻璃、水墨的宣纸与朱印。 ---------- */
-    '{K}{' + VARS.cafe.join(';') + ';--rt-font:' + FONT + ';box-sizing:border-box;position:fixed;z-index:2147483640;top:calc(var(--topBarBlockSize,35px) + env(safe-area-inset-top,0px) + 58px);right:12px;left:auto;bottom:auto;width:328px;max-width:calc(100% - 24px);max-height:min(64vh,580px);display:flex;flex-direction:column;margin:0;padding:0;color:var(--rt-ink);font:13px/1.6 var(--rt-font);letter-spacing:normal;text-align:left;text-shadow:none;color-scheme:light;border:1px solid #6b4429;border-radius:6px;background:' + CAFE_GRAIN + ',var(--rt-paper);box-shadow:0 0 0 1px rgba(42,23,12,.55),0 12px 30px rgba(0,0,0,.42);overflow:hidden}',
-    '{KS}{' + VARS.summer.join(';') + ';border:1px solid rgba(31,111,154,.35);border-radius:14px;background:rgba(251,248,240,.84);-webkit-backdrop-filter:blur(12px) saturate(1.2);backdrop-filter:blur(12px) saturate(1.2);box-shadow:0 10px 28px rgba(18,64,76,.22)}',
-    '{KI}{' + VARS.ink.join(';') + ';--rt-title:' + KAI + ';border:1px solid #3a3631;border-radius:2px;background:linear-gradient(180deg,rgba(255,252,244,.5),rgba(0,0,0,0) 40%),#efe6d2;box-shadow:0 8px 24px rgba(20,14,10,.28)}',
-    '{K}[hidden],{K} [hidden]{display:none!important}',
-    '{K} *,{K} *::before,{K} *::after{box-sizing:border-box;text-shadow:none}',
-    '{K} button{appearance:none;-webkit-appearance:none;margin:0;font:inherit;color:inherit;letter-spacing:inherit;cursor:pointer;text-transform:none}',
-    '{K} svg.ra-ico{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}',
-    '{K} :focus-visible{outline:2px solid var(--rt-focus);outline-offset:1px}',
-    '{K} .rk-head{display:flex;align-items:center;gap:8px;padding:9px 8px 8px 12px;border-bottom:1px solid var(--rt-line);cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}',
-    '{K} .rk-title{font:600 15px/1.25 var(--rt-title);letter-spacing:.08em;color:var(--rt-ink);white-space:nowrap}',
-    '{K} .rk-badge{font-size:11px;line-height:1.5;padding:0 8px;border:1px solid var(--rt-line2);border-radius:var(--rt-pill);color:var(--rt-ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}',
-    '{K}[data-phase="unmasked"] .rk-badge,{K}[data-phase="submitted"] .rk-badge{border-color:var(--rt-mark);color:var(--rt-mark)}',
-    '{K} .rk-sp{flex:1}',
-    '{K} .rk-icon{flex:none;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:var(--rt-r);background:none;color:var(--rt-ink2)}',
-    '{K} .rk-icon:hover{background:var(--rt-sunk);color:var(--rt-ink)}',
-    '{K} .rk-body{overflow:auto;padding:10px 12px 12px;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;scrollbar-color:var(--rt-line2) transparent}',
-    '{K}[data-folded="1"] .rk-body{display:none}',
-    '{K}[data-folded="1"] .rk-head{border-bottom:0}',
-    '{K} .rk-line{margin:0;color:var(--rt-ink2);font-family:var(--rt-title);letter-spacing:.06em}',
-    '{K}[data-phase="masked"] .rk-body{align-items:stretch;padding:16px 14px 10px}',
-    '{K}[data-phase="masked"] .rk-line{text-align:center;font-size:14px;padding:6px 0 2px}',
-    '{K} .rk-quiet{align-self:flex-end;padding:2px 6px;border:0;background:none;color:var(--rt-ink3);font-size:11px;letter-spacing:.16em;opacity:.62}',
-    '{K} .rk-quiet:hover,{K} .rk-quiet:focus-visible{opacity:1;color:var(--rt-mark)}',
-    '{K} .rk-score{display:flex;flex-direction:column;gap:6px}',
-    '{K} .rk-score b{font:600 13.5px/1.3 var(--rt-title);letter-spacing:.06em}',
-    '{K} .rk-bar{position:relative;height:6px;border-radius:999px;background:var(--rt-sunk);box-shadow:inset 0 0 0 1px var(--rt-line);overflow:hidden}',
-    '{K} .rk-bar i{position:absolute;left:0;top:0;bottom:0;border-radius:inherit;background:var(--rt-main);transition:width .45s ease}',
-    '{K} .rk-score[data-neg="1"] b{color:var(--rt-bad)}',
-    '{K} .rk-score[data-neg="1"] .rk-bar{box-shadow:inset 0 0 0 1px var(--rt-bad);background:rgba(158,42,32,.1)}',
-    '{K} .rk-card{border:1px solid var(--rt-line);border-radius:var(--rt-r);background:var(--rt-card);padding:8px 10px}',
-    '{K} .rk-card h5,{K} .rk-h{margin:0 0 5px;font:600 13px/1.35 var(--rt-title);letter-spacing:.04em;color:var(--rt-ink)}',
-    '{K} .rk-card p{margin:0;white-space:pre-wrap}',
-    '{K} .rk-kv{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;margin:0;font-size:12.5px}',
-    '{K} .rk-kv dt{color:var(--rt-ink3);white-space:nowrap}',
-    '{K} .rk-kv dd{margin:0;min-width:0;overflow-wrap:anywhere}',
-    '{K} .rk-reply{margin-top:6px!important;padding-top:6px;border-top:1px dashed var(--rt-line);color:var(--rt-ink2);font-style:italic}',
-    '{K} .rk-quote{border-color:var(--rt-warn)}',
-    '{K} .rk-seals{display:flex;flex-direction:column;gap:6px}',
-    '{K} .rk-seal{position:relative;padding:8px 10px 8px 36px;border:1px solid rgba(158,42,32,.5);border-radius:var(--rt-r);background:linear-gradient(135deg,rgba(158,42,32,.1),rgba(158,42,32,.02) 70%),var(--rt-card)}',
-    "{K} .rk-seal::before{content:'誓';position:absolute;left:9px;top:9px;width:20px;height:20px;display:flex;align-items:center;justify-content:center;font:600 12px/1 var(--rt-title);color:#fff8ec;background:var(--rt-mark);border-radius:3px;box-shadow:0 0 0 1px rgba(0,0,0,.12);transform:rotate(-7deg)}",
-    '{K} .rk-seal p{margin:0;font-family:var(--rt-title);overflow-wrap:anywhere}',
-    '{K} .rk-seal small{display:block;margin-top:2px;color:var(--rt-ink3);font-size:11.5px}',
-    '{K} .rk-feedback.is-bad{border-color:var(--rt-bad)}',
-    '{K} .rk-form label{display:flex;flex-direction:column;gap:3px;margin-bottom:6px;font-size:12px;color:var(--rt-ink2)}',
-    '{K} textarea,{K} input{width:100%;padding:6px 8px;border:1px solid var(--rt-line2);border-radius:var(--rt-r);background:var(--rt-field);color:var(--rt-ink);font:inherit;resize:vertical}',
-    '{K} .rk-acts{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}',
-    '{K} .rk-btn{min-height:30px;padding:4px 12px;border:1px solid var(--rt-btn-edge);border-radius:var(--rt-r);background:var(--rt-btn);color:var(--rt-btn-ink);font-size:12.5px;letter-spacing:.06em}',
-    '{K} .rk-btn:hover:not(:disabled){border-color:var(--rt-focus)}',
-    '{K} .rk-btn.is-main{background:var(--rt-main);color:var(--rt-main-ink);border-color:var(--rt-main-edge)}',
-    '{K} .rk-btn:disabled{opacity:.42;cursor:not-allowed}',
-    '{K} .rk-history summary{cursor:pointer;color:var(--rt-ink2);font-size:12px;list-style-position:inside}',
-    '{K} .rk-history ol{margin:6px 0 0;padding:0 0 0 18px;display:flex;flex-direction:column;gap:4px;font-size:12px}',
-    '{K} .rk-history li b{font-weight:600;margin-right:6px}',
-    '{K} .rk-history li span{color:var(--rt-ink3)}',
-    '{K} .rk-history li[data-out="k"] span{color:var(--rt-bad)}',
-    '{K} .rk-history li em{display:block;font-style:normal;color:var(--rt-ink2)}',
-    '{K} .rk-state h5{font-size:14px}',
-    '@media (max-width:639px){{K}{left:12px;right:12px;width:auto;max-height:46vh}}',
-    '@media (prefers-reduced-motion:reduce){{K} .rk-bar i{transition:none}}'
+    /*
+     * ---------- 行为包前端（ui-packs.js）：悬浮球与面板 ----------
+     * 根是整屏的透明层（不吃点击），球与面板自己吃。默认排布跟着读者的三套主题；黑幕有两套自己的皮：
+     * 面具期「童话茶会」（爱丽丝的疯帽子茶会：羊皮纸书页、深绿布面顶栏与烫金线、扑克的红与黑、怀表金）与对弈期「黑白棋盘」（骨白与墨黑、棋格滚边、朱砂封印）。
+     */
+    '{D}{position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483640;pointer-events:none;margin:0;padding:0;border:0;background:none;color-scheme:light;font:13px/1.6 ' + FONT + ';letter-spacing:normal;text-align:left;text-shadow:none;-webkit-text-size-adjust:100%}',
+    '{D} .rp-pack{position:absolute;top:0;left:0;right:0;bottom:0;pointer-events:none;--rt-font:' + FONT + '}',
+    '{D} .rp-pack[data-open="1"]{z-index:2}',
+    '{D} .rp-pack[data-skin="cafe"]{' + VARS.cafe.join(';') + '}',
+    '{D} .rp-pack[data-skin="summer"]{' + VARS.summer.join(';') + '}',
+    '{D} .rp-pack[data-skin="ink"]{' + VARS.ink.join(';') + ';--rt-title:' + KAI + '}',
+    '{D} .rp-pack[data-skin="tea"]{--rt-title:' + SERIF + ';--rt-paper:#f4ead2;--rt-card:#fbf6e9;--rt-field:#fdf9ef;--rt-sunk:#ebdfc2;--rt-ink:#2b2219;--rt-ink2:#4a3c2e;--rt-ink3:#655441;'
+      + '--rt-line:rgba(43,34,25,.2);--rt-line2:rgba(43,34,25,.42);--rt-main:#2e4a3b;--rt-main-ink:#f8f0db;--rt-main-edge:#1d3127;--rt-btn:#fbf6e9;--rt-btn-ink:#2b2219;'
+      + '--rt-btn-edge:rgba(43,34,25,.5);--rt-mark:#a12a27;--rt-bad:#a12a27;--rt-warn:#8a5a12;--rt-ok:#3d6a4b;--rt-focus:#8d6a26;--rt-r:5px;--rt-pill:999px;--rp-glow:rgba(201,159,72,.7)}',
+    '{D} .rp-pack[data-skin="chess"]{--rt-title:' + SERIF + ';--rt-paper:#f5f2eb;--rt-card:#fffdf7;--rt-field:#fffdf7;--rt-sunk:#e6e1d6;--rt-ink:#141414;--rt-ink2:#3a3733;--rt-ink3:#5c574f;'
+      + '--rt-line:rgba(20,20,20,.2);--rt-line2:rgba(20,20,20,.45);--rt-main:#141414;--rt-main-ink:#f5f2eb;--rt-main-edge:#000000;--rt-btn:#fffdf7;--rt-btn-ink:#141414;'
+      + '--rt-btn-edge:#141414;--rt-mark:#9e1b24;--rt-bad:#9e1b24;--rt-warn:#7a5a14;--rt-ok:#2f5a34;--rt-focus:#8a6b2a;--rt-r:3px;--rt-pill:999px;--rp-glow:rgba(20,20,20,.5)}',
+    '{D} [hidden]{display:none!important}',
+    '{D} *,{D} *::before,{D} *::after{box-sizing:border-box;text-shadow:none}',
+    '{D} button{appearance:none;-webkit-appearance:none;margin:0;font:inherit;color:inherit;letter-spacing:inherit;text-transform:none;cursor:pointer;-webkit-tap-highlight-color:transparent}',
+    '{D} svg.ra-ico{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}',
+    '{D} :focus-visible{outline:2px solid var(--rt-focus);outline-offset:2px}',
+    /* 球：贴边、可拖，松手吸边时滑过去；角上的小牌是胜点之类的数。 */
+    '{D} .rp-ball{position:absolute;z-index:1;width:52px;height:52px;margin:0;padding:0;border:0;border-radius:50%;background:none;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;'
+      + 'filter:drop-shadow(0 6px 10px rgba(0,0,0,.3));transition:left .3s cubic-bezier(.2,.8,.2,1),top .3s cubic-bezier(.2,.8,.2,1),transform .18s ease,opacity .2s ease,filter .2s ease}',
+    '{D} .rp-ball:hover{transform:translateY(-1px) scale(1.04)}',
+    '{D} .rp-ball[data-dragging="1"]{transition:none;transform:scale(1.07);cursor:grabbing}',
+    '{D} .rp-pack[data-open="1"] .rp-ball{transform:scale(.92)}',
+    '{D} .rp-ball[data-dim="1"]{opacity:.74;filter:grayscale(.85) drop-shadow(0 4px 8px rgba(0,0,0,.22))}',
+    '{D} .rp-ball:focus-visible{outline-offset:3px}',
+    '{D} .rp-ball>svg,{D} .rp-ball>img{display:block;width:100%;height:100%;border-radius:50%;pointer-events:none}',
+    '{D} .rp-ball[data-fresh="1"]::before{content:"";position:absolute;top:0;left:0;right:0;bottom:0;border-radius:50%;animation:rp-pulse 1.3s ease-out 2;pointer-events:none}',
+    '{D} .rp-ball[data-busy="1"]::after{content:"";position:absolute;top:-4px;left:-4px;right:-4px;bottom:-4px;border-radius:50%;border:2px solid transparent;border-top-color:var(--rt-focus);border-right-color:var(--rt-focus);animation:rp-spin 1s linear infinite;pointer-events:none}',
+    '{D} .rp-ball-badge{position:absolute;right:-5px;bottom:-3px;min-width:22px;height:19px;padding:0 6px;border-radius:10px;font:700 11px/19px ' + FONT + ';text-align:center;letter-spacing:0;color:var(--rt-main-ink);background:var(--rt-main);box-shadow:0 0 0 1.5px var(--rt-paper),0 2px 5px rgba(0,0,0,.3);pointer-events:none}',
+    '{D} .rp-ball-badge[data-neg="1"]{background:var(--rt-bad);color:#fff}',
+    '{D} .rp-glyph{display:flex;align-items:center;justify-content:center;width:100%;height:100%;border-radius:50%;font:600 21px/1 var(--rt-title);color:var(--rt-ink);pointer-events:none;'
+      + 'background:radial-gradient(circle at 36% 30%,#fffdf6,var(--rt-paper) 72%);box-shadow:inset 0 0 0 2.5px var(--rt-focus),inset 0 0 0 4px rgba(255,255,255,.7),inset 0 -6px 12px rgba(0,0,0,.08)}',
+    '{D} .rp-pack[data-skin="cafe"] .rp-glyph{background:' + CAFE_GRAIN + ',radial-gradient(circle at 36% 30%,#fffaf0,#f3e8d2 72%);box-shadow:inset 0 0 0 3px #b8894a,inset 0 0 0 4.5px #7a5529,inset 0 -6px 12px rgba(60,30,10,.12)}',
+    '{D} .rp-pack[data-skin="summer"] .rp-glyph{background:radial-gradient(circle at 36% 30%,#ffffff,#e3f1f6 72%);box-shadow:inset 0 0 0 2.5px rgba(31,111,154,.6),inset 0 0 0 4px rgba(255,255,255,.8),inset 0 -6px 12px rgba(18,64,76,.12)}',
+    '{D} .rp-pack[data-skin="ink"] .rp-glyph{background:#efe6d2;box-shadow:inset 0 0 0 2.5px #2b2723,inset 0 0 0 4.5px #efe6d2,inset 0 0 0 5.5px #9e2a20}',
+    '{D} .rp-pack[data-accent] .rp-glyph{box-shadow:inset 0 0 0 3px var(--rt-accent),inset 0 0 0 4.5px rgba(255,255,255,.75),inset 0 -6px 12px rgba(0,0,0,.08)}',
+    '{D} .rp-pack[data-accent] .rp-btn.is-main{background:var(--rt-accent);border-color:var(--rt-accent);color:#fff}',
+    /* 面板 */
+    '{D} .rp-panel{position:absolute;z-index:2;display:flex;flex-direction:column;width:336px;max-width:calc(100% - 16px);max-height:min(72vh,640px);margin:0;padding:0;pointer-events:auto;outline:0;'
+      + 'color:var(--rt-ink);font:13px/1.6 var(--rt-font);border:1px solid var(--rt-line2);border-radius:var(--rt-r);background:var(--rt-paper);box-shadow:0 14px 34px rgba(0,0,0,.36);overflow:hidden;animation:rp-pop .18s ease}',
+    '{D} .rp-pack[data-skin="cafe"] .rp-panel{border:1px solid #6b4429;border-radius:6px;background:' + CAFE_GRAIN + ',var(--rt-paper);box-shadow:0 0 0 1px rgba(42,23,12,.55),0 12px 30px rgba(0,0,0,.42)}',
+    '{D} .rp-pack[data-skin="summer"] .rp-panel{border:1px solid rgba(31,111,154,.35);border-radius:14px;background:rgba(251,248,240,.92);-webkit-backdrop-filter:blur(12px) saturate(1.2);backdrop-filter:blur(12px) saturate(1.2);box-shadow:0 10px 28px rgba(18,64,76,.22)}',
+    '{D} .rp-pack[data-skin="ink"] .rp-panel{border:1px solid #3a3631;border-radius:2px;background:linear-gradient(180deg,rgba(255,252,244,.5),rgba(0,0,0,0) 40%),#efe6d2;box-shadow:0 8px 24px rgba(20,14,10,.28)}',
+    '{D} .rp-head{position:relative;flex:none;display:flex;align-items:center;gap:8px;padding:9px 8px 8px 12px;border-bottom:1px solid var(--rt-line);cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}',
+    '{D} .rp-head-icon{flex:none;display:inline-flex;width:18px;height:20px;color:var(--rt-mark)}',
+    '{D} .rp-head-icon svg{width:100%;height:100%}',
+    /* 标题一行、状态徽章另起一行：窄面板里两样都不被截断。 */
+    '{D} .rp-heading{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:3px}',
+    '{D} .rp-title{max-width:100%;font:600 15px/1.25 var(--rt-title);letter-spacing:.08em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '{D} .rp-badge{max-width:100%;font-size:11px;line-height:1.5;padding:0 8px;border:1px solid var(--rt-line2);border-radius:var(--rt-pill);color:var(--rt-ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '{D} .rp-sp{flex:1}',
+    '{D} .rp-icon{flex:none;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:var(--rt-r);background:none;color:var(--rt-ink2)}',
+    '{D} .rp-icon:hover{background:var(--rt-sunk);color:var(--rt-ink)}',
+    '{D} .rp-body{position:relative;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 13px 14px;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;scrollbar-color:var(--rt-line2) transparent}',
+    '{D} .rp-body[data-mode="frame"]{padding:0;gap:0}',
+    '{D} .rp-frame{display:block;flex:none;width:100%;height:160px;border:0;background:transparent;color-scheme:normal}',
+    '{D} .rp-over{position:absolute;left:10px;right:10px;top:10px;z-index:3}',
+    '{D} .rp-over:empty{display:none}',
+    '{D} .rp-bare{position:absolute;top:6px;right:6px;z-index:4;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:50%;background:rgba(0,0,0,.45);color:#fff}',
+    '{D} .rp-card{border:1px solid var(--rt-line);border-radius:var(--rt-r);background:var(--rt-card);padding:9px 11px}',
+    '{D} .rp-card h5{display:flex;align-items:center;gap:6px;margin:0 0 6px;font:600 13px/1.35 var(--rt-title);letter-spacing:.04em;color:var(--rt-ink)}',
+    '{D} .rp-card h5 svg{flex:none;width:15px;height:19px}',
+    '{D} .rp-card p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}',
+    '{D} .rp-kv{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;margin:0;font-size:12.5px}',
+    '{D} .rp-kv dt{max-width:9em;color:var(--rt-ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '{D} .rp-kv dd{margin:0;min-width:0;overflow-wrap:anywhere}',
+    '{D} .rp-list{margin:0;padding:0 0 0 18px;display:flex;flex-direction:column;gap:2px;font-size:12.5px}',
+    '{D} .rp-pre{margin:0;max-height:180px;overflow:auto;white-space:pre-wrap;font:12px/1.5 ' + MONO + ';color:var(--rt-ink2)}',
+    '{D} .rp-empty,{D} .rp-more,{D} .rp-desc{margin:0;color:var(--rt-ink3);font-size:12px}',
+    '{D} .rp-status{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:12.5px;color:var(--rt-ink2)}',
+    '{D} .rp-status i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--rt-ok);box-shadow:0 0 0 3px rgba(69,110,54,.15)}',
+    '{D} .rp-status[data-state="paused"] i,{D} .rp-status[data-state="off"] i{background:var(--rt-ink3);box-shadow:none}',
+    '{D} .rp-status[data-state="busy"] i{background:var(--rt-warn);animation:rp-blink 1s ease-in-out infinite}',
+    '{D} .rp-status small{color:var(--rt-ink3);font-size:11.5px}',
+    '{D} .rp-note{margin:0;padding:7px 10px;border:1px dashed var(--rt-line2);border-radius:var(--rt-r);background:var(--rt-sunk);color:var(--rt-ink2);font-size:12.5px;white-space:pre-wrap}',
+    '{D} .rp-note.is-bad{border-color:var(--rt-bad);color:var(--rt-bad);background:var(--rt-card)}',
+    '{D} .rp-feedback{border-color:var(--rt-ok)}',
+    '{D} .rp-feedback.is-bad{border-color:var(--rt-bad)}',
+    '{D} .rp-form label{display:flex;flex-direction:column;gap:3px;margin-bottom:6px;font-size:12px;color:var(--rt-ink2)}',
+    '{D} textarea,{D} input{width:100%;margin:0;padding:6px 8px;border:1px solid var(--rt-line2);border-radius:var(--rt-r);background:var(--rt-field);color:var(--rt-ink);font:inherit;resize:vertical;box-shadow:none}',
+    '{D} .rp-acts{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}',
+    '{D} .rp-btn{min-height:30px;padding:4px 12px;border:1px solid var(--rt-btn-edge);border-radius:var(--rt-r);background:var(--rt-btn);color:var(--rt-btn-ink);font-size:12.5px;letter-spacing:.06em}',
+    '{D} .rp-btn:hover:not(:disabled){border-color:var(--rt-focus)}',
+    '{D} .rp-btn.is-main{background:var(--rt-main);color:var(--rt-main-ink);border-color:var(--rt-main-edge)}',
+    '{D} .rp-btn:disabled{opacity:.42;cursor:not-allowed}',
+    '{D} .rp-confirm{padding:10px 11px;border:1px solid var(--rt-warn);border-radius:var(--rt-r);background:var(--rt-card);box-shadow:0 8px 20px rgba(0,0,0,.18)}',
+    '{D} .rp-confirm p{margin:0 0 8px;white-space:pre-wrap}',
+    '{D} .rp-foot{display:flex;justify-content:flex-end}',
+    '{D} .rp-link{padding:0;border:0;background:none;color:var(--rt-ink3);font-size:11.5px;letter-spacing:.08em;text-decoration:underline;text-underline-offset:2px}',
+    '{D} .rp-link:hover{color:var(--rt-mark)}',
+    /* 黑幕的公共件：寄语、胜点刻度、棋局卡、报价、封印、棋谱、终局卡。 */
+    '{D} .rk-line{margin:0;color:var(--rt-ink2);font-family:var(--rt-title);letter-spacing:.08em}',
+    '{D} .rk-vignette{margin:2px 0 0;display:flex;justify-content:center}',
+    '{D} .rk-vignette svg{display:block;width:100%;max-width:300px;height:auto}',
+    /* 小景里会动的三样：杯口的热气、怀表倒着走的分针、柴郡猫时隐时现的笑。带动画的元素自己不写 transform 属性（会被 CSS 盖掉），要歪就包一层 <g>。 */
+    '{D} .rk-steam{animation:rp-steam 3.2s ease-in-out infinite}',
+    '{D} .rk-hand{transform-box:fill-box;transform-origin:50% 100%;animation:rp-hand 12s linear infinite}',
+    '{D} .rk-grin{animation:rp-grin 10s ease-in-out infinite}',
+    '{D} .rk-corner{display:flex;justify-content:flex-end}',
+    '{D} .rk-quiet{display:inline-flex;align-items:center;gap:5px;padding:2px 4px;border:0;background:none;color:var(--rt-ink3);font-size:11.5px;letter-spacing:.2em}',
+    '{D} .rk-quiet svg{flex:none;width:14px;height:12px}',
+    '{D} .rk-quiet:hover:not(:disabled),{D} .rk-quiet:focus-visible{color:var(--rt-mark)}',
+    '{D} .rk-quiet:disabled{opacity:.5;cursor:not-allowed}',
+    '{D} .rk-score{display:flex;flex-direction:column;gap:5px}',
+    '{D} .rk-score-label{font:600 14px/1.3 var(--rt-title);letter-spacing:.08em}',
+    '{D} .rk-rank{display:grid;grid-template-columns:repeat(10,1fr);height:14px;border:1.5px solid var(--rt-ink);background:var(--rt-card)}',
+    '{D} .rk-rank i{position:relative;display:block;overflow:hidden;background:#f5f2eb}',
+    '{D} .rk-rank i:nth-child(even){background:#ddd7cb}',
+    '{D} .rk-rank i+i{box-shadow:inset 1px 0 0 rgba(20,20,20,.22)}',
+    '{D} .rk-rank span{position:absolute;left:0;top:0;bottom:0;background:var(--rt-ink);transition:width .45s ease}',
+    '{D} .rk-scale{display:flex;justify-content:space-between;font-size:10.5px;line-height:1;color:var(--rt-ink3);letter-spacing:.1em;font-variant-numeric:tabular-nums}',
+    '{D} .rk-score[data-neg="1"] .rk-score-label{color:var(--rt-bad)}',
+    '{D} .rk-score[data-neg="1"] .rk-rank{border-color:var(--rt-bad);background:rgba(158,27,36,.1)}',
+    '{D} .rk-score[data-neg="1"] .rk-rank i{background:rgba(158,27,36,.06)}',
+    '{D} .rk-quote{border-style:dashed;border-color:var(--rt-mark)}',
+    '{D} .rk-cost{margin-left:auto;padding:0 7px;border-radius:999px;background:var(--rt-mark);color:#fff;font:600 11px/1.7 ' + FONT + ';letter-spacing:.04em;white-space:nowrap}',
+    '{D} .rk-reply{margin-top:6px!important;padding-top:6px;border-top:1px dashed var(--rt-line);color:var(--rt-ink2);font-style:italic}',
+    '{D} .rk-seals{display:flex;flex-direction:column;gap:6px}',
+    '{D} .rk-h{margin:0;font:600 13px/1.35 var(--rt-title);letter-spacing:.06em}',
+    '{D} .rk-seal{position:relative;padding:8px 10px 8px 38px;border:1px solid rgba(158,27,36,.55);border-radius:2px;background:linear-gradient(135deg,rgba(158,27,36,.1),rgba(158,27,36,.02) 70%),var(--rt-card)}',
+    "{D} .rk-seal::before{content:'誓';position:absolute;left:9px;top:9px;width:21px;height:21px;display:flex;align-items:center;justify-content:center;font:600 12px/1 var(--rt-title);color:#fff8ec;background:#9e1b24;border-radius:3px;box-shadow:0 0 0 1px rgba(0,0,0,.15),inset 0 0 0 1.5px rgba(255,240,230,.35);transform:rotate(-7deg)}",
+    '{D} .rk-seal p{margin:0;font-family:var(--rt-title);overflow-wrap:anywhere}',
+    '{D} .rk-seal small{display:block;margin-top:2px;color:var(--rt-ink3);font-size:11.5px}',
+    '{D} .rk-history summary{cursor:pointer;color:var(--rt-ink2);font-size:12px;letter-spacing:.04em}',
+    '{D} .rk-history ol{margin:6px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px;font-size:12px}',
+    '{D} .rk-history li{position:relative;padding-left:30px}',
+    "{D} .rk-history li::before{content:attr(data-n) '.';position:absolute;left:0;top:0;width:15px;text-align:right;color:var(--rt-ink3);font-variant-numeric:tabular-nums}",
+    '{D} .rk-history li::after{content:"";position:absolute;left:19px;top:.5em;width:8px;height:8px;border-radius:50%;border:1.5px solid var(--rt-ink);background:var(--rt-card)}',
+    '{D} .rk-history li[data-out="k"]::after{background:var(--rt-ink)}',
+    '{D} .rk-history li b{margin-right:6px;font-weight:600}',
+    '{D} .rk-history li span{color:var(--rt-ink3)}',
+    '{D} .rk-history li[data-out="k"] span{color:var(--rt-bad)}',
+    '{D} .rk-history li em{display:block;font-style:normal;color:var(--rt-ink2)}',
+    '{D} .rk-state{display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 10px 10px;border:1px solid var(--rt-ink);background:var(--rt-card);text-align:center}',
+    '{D} .rk-state svg{display:block;width:150px;max-width:100%;height:auto}',
+    '{D} .rk-state h5{margin:0;font:600 14px/1.35 var(--rt-title);letter-spacing:.1em}',
+    /* 爱丽丝茶会：一页羊皮纸，深绿布面的顶栏压一道烫金双线、正中一枚小菱形，纸面四周一圈细金框；按钮是方角小牌，确认卡画成一张红心牌。 */
+    '{D} .rp-pack[data-skin="tea"] .rp-panel{width:340px;border:1px solid #2b2219;border-radius:4px;background:' + CAFE_GRAIN + ',radial-gradient(ellipse 130% 100% at 50% 22%,#f8f0dc 0,#f2e6ca 58%,#e8d8b4 100%);'
+      + 'box-shadow:0 0 0 3px #efe2c3,0 0 0 4px rgba(43,34,25,.78),0 16px 36px rgba(28,18,8,.45)}',
+    '{D} .rp-pack[data-skin="tea"] .rp-panel::before{content:"";position:absolute;top:4px;left:4px;right:4px;bottom:4px;border:1px solid rgba(201,159,72,.6);border-radius:2px;pointer-events:none;z-index:3}',
+    '{D} .rp-pack[data-skin="tea"] .rp-head{padding:11px 10px 11px 15px;border-bottom:3px double #c99f48;color:#f3e6c4;'
+      + 'background:repeating-linear-gradient(45deg,rgba(255,255,255,.035) 0 1px,transparent 1px 3px),repeating-linear-gradient(-45deg,rgba(0,0,0,.07) 0 1px,transparent 1px 3px),linear-gradient(180deg,#36563f,#29432f)}',
+    '{D} .rp-pack[data-skin="tea"] .rp-head::after{content:"";position:absolute;left:50%;bottom:-4.5px;width:6px;height:6px;margin-left:-3px;background:#f2e6ca;border:1px solid #a07a2c;transform:rotate(45deg);pointer-events:none}',
+    '{D} .rp-pack[data-skin="tea"] .rp-title{font-size:16px;letter-spacing:.2em;color:#f3e6c4}',
+    '{D} .rp-pack[data-skin="tea"] .rp-head-icon{color:#d8b866}',
+    '{D} .rp-pack[data-skin="tea"] .rp-badge{border-color:rgba(216,184,102,.6);background:rgba(0,0,0,.14);color:#eadbb5}',
+    '{D} .rp-pack[data-skin="tea"] .rp-icon{color:#e2d3ad}',
+    '{D} .rp-pack[data-skin="tea"] .rp-icon:hover{background:rgba(255,255,255,.1);color:#fff}',
+    '{D} .rp-pack[data-skin="tea"] .rp-body{padding:14px 18px 16px}',
+    '{D} .rp-pack[data-skin="tea"] .rk-line{text-align:center;font-size:15px;color:#3b2f24;letter-spacing:.2em;padding:2px 0}',
+    '{D} .rk-divider{display:flex;align-items:center;gap:9px}',
+    '{D} .rk-divider i{flex:1;height:4px;border-top:1px solid rgba(43,34,25,.42);border-bottom:1px solid rgba(43,34,25,.2)}',
+    '{D} .rk-divider svg{flex:none;width:44px;height:10px}',
+    '{D} .rp-pack[data-skin="tea"] .rp-btn{border-radius:4px;padding:4px 14px;letter-spacing:.1em}',
+    '{D} .rp-pack[data-skin="tea"] .rp-btn.is-main{box-shadow:inset 0 0 0 1px rgba(232,205,138,.45)}',
+    '{D} .rp-pack[data-skin="tea"] .rp-confirm{position:relative;padding:13px 32px 12px 28px;border:1px solid #2b2219;border-radius:9px;background:#fdf9ef;'
+      + 'box-shadow:inset 0 0 0 3px #fdf9ef,inset 0 0 0 4px rgba(161,42,39,.45),0 8px 18px rgba(28,18,8,.2)}',
+    '{D} .rp-pack[data-skin="tea"] .rp-confirm::before,{D} .rp-pack[data-skin="tea"] .rp-confirm::after{content:"";position:absolute;width:10px;height:10px;background:' + PIP_HEART + ' center/contain no-repeat;pointer-events:none}',
+    '{D} .rp-pack[data-skin="tea"] .rp-confirm::before{top:8px;left:8px}',
+    '{D} .rp-pack[data-skin="tea"] .rp-confirm::after{right:8px;bottom:8px;transform:rotate(180deg)}',
+    '{D} .rp-pack[data-skin="tea"] .rp-note{border-color:rgba(43,34,25,.38);border-radius:4px;background:rgba(229,215,183,.55);color:#45382b}',
+    /* 黑白棋盘：骨白纸上的淡棋格，墨黑顶栏压一道棋格滚边；卡片是带投影的白方块，「胜利宣言」点亮时是朱砂。 */
+    '{D} .rp-pack[data-skin="chess"] .rp-panel{width:344px;border:2px solid #141414;border-radius:3px;background:repeating-conic-gradient(rgba(20,20,20,.04) 0 25%,transparent 0 50%) 0 0/28px 28px,#f5f2eb;'
+      + 'box-shadow:0 0 0 1.5px #f5f2eb,0 0 0 3.5px #141414,0 18px 40px rgba(0,0,0,.48)}',
+    '{D} .rp-pack[data-skin="chess"] .rp-head{padding:11px 8px 16px 12px;border-bottom:0;background:#141414;color:#f5f2eb}',
+    '{D} .rp-pack[data-skin="chess"] .rp-head::after{content:"";position:absolute;left:0;right:0;bottom:0;height:6px;background:repeating-conic-gradient(#141414 0 25%,#f5f2eb 0 50%) 0 0/12px 12px;pointer-events:none}',
+    '{D} .rp-pack[data-skin="chess"] .rp-title{font-size:16px;letter-spacing:.22em;color:#f5f2eb}',
+    '{D} .rp-pack[data-skin="chess"] .rp-head-icon{color:#f5f2eb}',
+    '{D} .rp-pack[data-skin="chess"] .rp-badge{border-color:rgba(245,242,235,.5);color:#f5f2eb}',
+    '{D} .rp-pack[data-skin="chess"][data-phase="unmasked"] .rp-badge{border-color:#c0353f;color:#ffd9dc}',
+    '{D} .rp-pack[data-skin="chess"] .rp-icon{color:#d9d4c8}',
+    '{D} .rp-pack[data-skin="chess"] .rp-icon:hover{background:rgba(245,242,235,.14);color:#fff}',
+    '{D} .rp-pack[data-skin="chess"] .rp-card{border:1px solid #141414;border-radius:2px;background:#fffdf7;box-shadow:3px 3px 0 rgba(20,20,20,.12)}',
+    '{D} .rp-pack[data-skin="chess"] .rk-quote{border-style:dashed;border-color:#9e1b24}',
+    '{D} .rp-pack[data-skin="chess"] .rp-btn{border-radius:2px;letter-spacing:.12em}',
+    '{D} .rp-pack[data-skin="chess"] .rp-btn[data-k="victory"]:not(:disabled){background:#9e1b24;border-color:#6d0f16;color:#fff;box-shadow:0 0 0 2px #f5f2eb,0 0 0 3px #9e1b24}',
+    '{D} .rp-pack[data-skin="chess"] .rp-confirm{border-color:#141414;border-radius:2px}',
+    /* 自定义前端（沙箱 iframe）占满正文：皮肤的描金框、顶栏下的小菱形与内边距都让开。 */
+    '{D} .rp-pack[data-frame="1"] .rp-body{padding:0}',
+    '{D} .rp-pack[data-frame="1"] .rp-panel::before,{D} .rp-pack[data-frame="1"] .rp-panel::after,{D} .rp-pack[data-skin="tea"][data-frame="1"] .rp-head::after{display:none}',
+    '@keyframes rp-pulse{0%{box-shadow:0 0 0 0 var(--rp-glow,rgba(0,0,0,.35))}100%{box-shadow:0 0 0 16px rgba(0,0,0,0)}}',
+    '@keyframes rp-spin{to{transform:rotate(360deg)}}',
+    '@keyframes rp-pop{from{opacity:0;transform:translateY(4px) scale(.97)}to{opacity:1;transform:none}}',
+    '@keyframes rp-steam{0%,100%{transform:translateY(0);opacity:.9}50%{transform:translateY(-1.6px);opacity:.45}}',
+    '@keyframes rp-hand{to{transform:rotate(-360deg)}}',
+    '@keyframes rp-grin{0%,50%,100%{opacity:.95}72%,80%{opacity:.1}}',
+    '@keyframes rp-blink{50%{opacity:.35}}',
+    '@media (max-width:639px){{D} .rp-ball{width:46px;height:46px}{D} .rp-btn{min-height:36px}{D} .rp-icon{width:34px;height:34px}}',
+    '@media (prefers-reduced-motion:reduce){{D} *,{D} *::before,{D} *::after{animation:none!important;transition:none!important}}'
   ];
 
   function expand(css) {
     var both = ':is(#' + AGENT_ID + ',#' + PANEL_ID + ')';
     var themed = { C: 'cafe', S: 'summer', I: 'ink' };
-    return css.replace(/\{(FS|FI|KS|KI|[RAPCSIFK])\}/g, function (all, key) {
+    return css.replace(/\{(FS|FI|[RAPCSIFD])\}/g, function (all, key) {
       if (key === 'R') return both;
       if (key === 'A') return '#' + AGENT_ID;
       if (key === 'P') return '#' + PANEL_ID;
       if (key === 'F') return '#' + FLOAT_ID;
-      if (key === 'K') return '#' + KURO_ID;
-      if (key === 'KS' || key === 'KI') return '#' + KURO_ID + '[data-theme="' + themed[key.charAt(1)] + '"]';
+      if (key === 'D') return '#' + DOCK_ID;
       if (key === 'FS' || key === 'FI') return '#' + FLOAT_ID + '[data-theme="' + themed[key.charAt(1)] + '"]';
       return both + '[data-theme="' + themed[key] + '"]';
     });
@@ -853,5 +990,5 @@
   }
 
   modules.READER_THEMES = THEMES;
-  modules.readerTheme = { name: themeName, ensure: ensure, remove: remove, icon: icon, css: CSS, AGENT_ID: AGENT_ID, PANEL_ID: PANEL_ID, FLOAT_ID: FLOAT_ID, KURO_ID: KURO_ID };
+  modules.readerTheme = { name: themeName, ensure: ensure, remove: remove, icon: icon, css: CSS, AGENT_ID: AGENT_ID, PANEL_ID: PANEL_ID, FLOAT_ID: FLOAT_ID, DOCK_ID: DOCK_ID };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

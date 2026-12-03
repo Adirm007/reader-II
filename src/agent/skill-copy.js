@@ -5,7 +5,7 @@
   var TEXT = {
     'ui.skills.empty': '暂无可展示的内容。有进行中的任务、待批准操作、运行记录，或包内定义了钩子、动作与导出时，会显示在这里。',
     'ui.skills.new': '新建行为包可从空白骨架起步、复制现有 Skill 改写，或点「导入文件」载入 .skill.json 包。导入前会列出声明权限与高危步骤供核对，导入的包默认不启用；名称仅支持小写字母、数字与连字符，重名时再点一次「创建」即可覆盖。',
-    'ui.skills.files': 'skill.json 定义钩子、步骤、设置、模型与槽位；SKILL.md 写说明正文（同时供夜梦助手按需查阅）；prompts/*.md 放提示词片段，scripts/*.js 放脚本，data/* 放首次运行时复制的初始数据。点「保存」会立即校验并热重载，错误按字段路径列在下方。',
+    'ui.skills.files': 'skill.json 定义钩子、步骤、设置、模型与槽位；SKILL.md 写说明（也供夜梦助手查阅）；prompts/*.md 放提示词，scripts/*.js 放脚本，data/* 放初始数据，ui/* 放可选的自定义前端（悬浮球与面板）。点「保存」立即校验并热重载，错误按字段路径列在下方。',
     'ui.skills.assistant': '这里列的是夜梦助手对话时按需查阅的知识。来源分为内置、自定义、覆盖内置、行为包与插件；停用后不进【知识】目录，skill 与 kb:/ 也无法读取（导演自己读的两份不受影响）。可编辑、导出、删除自定义项或恢复内置；顶部「新建」可新建助手技能，底部「导入」支持知识包与单个 SKILL.md。',
     'ui.skills.assistant-edit': '名称用作目录标识（小写字母、数字与连字符，编辑时不可改）；一句话说明会出现在【知识】目录，决定助手何时调取；正文即助手调用 skill 时读到的内容。编辑内置项会存成工作区覆盖（原联网参考文件与其余 frontmatter 键保留），删掉即恢复内置；重名时需再点一次「保存」。',
     'ui.skills.assistant-import': '导入内容已从 frontmatter 预填，可先过目并修改，点「保存」后才会写入工作区。知识包附带的参考文件列在下方，保存时会一并写入同一目录。',
@@ -41,7 +41,7 @@
     'prompt.agent.truncated': '（上一条回复中有一个工具调用块未写完，未能执行。请重新发起该调用——若写入文本过长，可改用 draft_write 的 append 模式分块写入；或直接基于现有资料交付结果。）',
     'prompt.agent.grace': '【系统提示 · 进入收尾轮】常规工具轮数已用完，因私有工作台已有内容，现额外提供若干轮收尾：期间仅允许调用工作台工具（draft_read / draft_write / draft_edit / draft_check），其余工具不再执行。请用它们完成整理，随后在最终回复中按输出约定交付完整结果。剩余轮数与槽位概况见下：',
     'tool.skill_list.summary': '列出当前已加载的全部 Skill 行为包（含内置与工作区包），返回包名、标题、来源、动作 id 列表与加载错误。需要了解已有行为包或检查加载异常时调用。',
-    'tool.skill_status.summary': '查询指定 Skill 行为包的运行状态，包括全局/卡/聊天三层启用情况、暂停状态、因连续失败自动暂停的钩子、生效设置与最近一次运行记录。',
+    'tool.skill_status.summary': '查询指定 Skill 行为包的运行状态：全局/卡/聊天三层启用情况、暂停状态、因连续失败自动暂停的钩子、生效设置、最近一次运行记录，以及前端面板此刻收到的数据（frontend）。',
     'tool.skill_status.param.name': '要查询的 Skill 行为包名称（小写字母、数字与连字符，如 volume-director）。',
     'tool.skill_validate.summary': '按 reader-ii-skill/1 规范静态校验一个 Skill 行为包或清单对象，返回 ok、字段级 errors 与高危步骤 risks；适合写入工作区前的预检，不会改动文件。',
     'tool.skill_validate.param.bundle': '待校验的 JSON 对象：完整包（含 format 与 files）或单个 skill.json 清单对象。',

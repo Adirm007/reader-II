@@ -10,7 +10,27 @@
   function safe(k) { return !['__proto__','prototype','constructor'].includes(k); }
   function validFile(p) {
     return typeof p === 'string' && !/[\\:%#?\x00-\x1f]/.test(p) && p.split('/').every(function (part) { return part && !['.', '..'].includes(part) && safe(part); }) &&
-      (p === 'skill.json' || p === 'SKILL.md' || /^prompts\/.+\.md$|^scripts\/.+\.js$|^data\/.+/.test(p));
+      (p === 'skill.json' || p === 'SKILL.md' || /^prompts\/.+\.md$|^scripts\/.+\.js$|^data\/.+|^ui\/.+\.(html|css|svg|json|js|md|txt)$/.test(p));
+  }
+  /* 可选的前端选项 ui/ui.json（悬浮球与面板，见 ui-packs.js）。返回错误列表，路径以 ui/ui.json 开头。 */
+  function validateUi(input) {
+    var errors = [], c = input;
+    function err(k, msg) { errors.push(problem('ui/ui.json' + (k ? '.' + k : ''), msg)); }
+    if (typeof c === 'string') { try { c = JSON.parse(c); } catch (e) { err('', String(e.message)); return errors; } }
+    if (!object(c)) { err('', '需要对象'); return errors; }
+    ['title', 'icon'].forEach(function (k) { if (c[k] !== undefined && typeof c[k] !== 'string') err(k, '需要字符串'); });
+    if (typeof c.title === 'string' && c.title.length > 40) err('title', '不超过 40 字');
+    if (typeof c.icon === 'string' && (!c.icon.trim() || Array.from(c.icon).length > 4)) err('icon', '需要 1 至 4 个字符');
+    if (c.frame !== undefined && !['card', 'bare'].includes(c.frame)) err('frame', '取 card 或 bare');
+    if (c.show !== undefined && typeof c.show !== 'boolean') err('show', '需要布尔值');
+    if (c.accent !== undefined && !(typeof c.accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(c.accent))) err('accent', '需要 #rrggbb');
+    if (c.width !== undefined && !(Number.isInteger(c.width) && c.width >= 240 && c.width <= 560)) err('width', '需要 240 至 560 的整数');
+    if (c.height !== undefined && !(Number.isInteger(c.height) && c.height >= 120 && c.height <= 900)) err('height', '需要 120 至 900 的整数');
+    if (c.data !== undefined) {
+      if (!Array.isArray(c.data) || c.data.length > 8) err('data', '需要不超过 8 项的数组');
+      else c.data.forEach(function (path, i) { if (typeof path !== 'string' || !validFile('data/' + path)) err('data[' + i + ']', '无效路径'); });
+    }
+    return errors;
   }
   function problem(path, message) { return { path: path, message: message }; }
   function validate(input, expectedName) {
@@ -144,11 +164,14 @@
       if (!validFile(k) || typeof bundle.files[k] !== 'string') result.errors.push(problem('files.' + k,'无效路径或内容'));
       else result.files[k] = bundle.files[k];
     });
+    if (result.files['ui/ui.json'] !== undefined) validateUi(result.files['ui/ui.json']).forEach(function (e) { result.errors.push(e); });
+    // 自定义前端在沙箱 iframe 里跑，导入别人的包时列进待审风险。
+    if (result.files['ui/panel.html'] !== undefined) result.risks.push({ path:'ui/panel.html', type:'frontend', target:'sandbox' });
     result.ok = !result.errors.length; return result;
   }
   function skeleton(name,title) {
     return { format:'reader-ii-skill-bundle/1', files:{ 'SKILL.md':'---\nname: '+name+'\ndescription: ""\n---\n',
       'skill.json':JSON.stringify({schema:'reader-ii-skill/1',name:name,title:title || name,description:'',version:'1',defaults:{enabled:false},hooks:[],actions:[]},null,2) } };
   }
-  modules.skillSchema = { validate:validate, validateBundle:validateBundle, validFile:validFile, skeleton:skeleton, hooks:Object.keys(modes), types:types };
+  modules.skillSchema = { validate:validate, validateBundle:validateBundle, validFile:validFile, validateUi:validateUi, skeleton:skeleton, hooks:Object.keys(modes), types:types };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

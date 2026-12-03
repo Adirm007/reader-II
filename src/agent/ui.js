@@ -1134,6 +1134,7 @@
     var skillsUi = deps && deps.skills && modules.createSkillsUi ? modules.createSkillsUi(env, deps.skills, deps.jobs, {
       $: $, esc: esc, icon: icon, card: card, models: modelUi, director: directorUi, chatKey: kit.chatKey, knowledge: deps.knowledge || null,
       kuromaku: function () { return deps.kuromaku ? deps.kuromaku() : null; },
+      packUi: function () { return deps.packUi ? deps.packUi() : null; },
       download: download, pickFile: pickFile, syncFloat: syncFloat, toast: toast,
       placement: function () { showTab('settings'); gotoSection('ra-placement-card', false); }
     }) : null;

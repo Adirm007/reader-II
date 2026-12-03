@@ -409,10 +409,10 @@
     function tell(reason) { listeners.forEach(function (fn) { try { fn(reason); } catch (_) { /* 界面自己的错 */ } }); }
     function warn(label, error) { env.console.warn('[ReaderII] 黑幕 · ' + label, error); }
 
-    /* 账号级设置：是否已确认过后台模型、面板开关与位置。 */
+    /* 账号级设置：是否已确认过后台模型；悬浮球开关（panel）、吸在哪边与纵向位置（ballSide / ballY）、面板是否收成球（panelFolded，默认收着）。 */
     function getSettings() {
       var ctx = kit.context(), bag = ctx && ctx.extensionSettings && ctx.extensionSettings.reader_ii;
-      return Object.assign({ apiReviewed: false, panel: false, panelX: null, panelY: null, panelFolded: false },
+      return Object.assign({ apiReviewed: false, panel: false, ballSide: 'right', ballY: null, panelFolded: true },
         bag && modules.isObject(bag.kuromaku) ? bag.kuromaku : kit.localRead(SETTINGS_LOCAL_KEY, {}));
     }
     function saveSettings(patch) {
@@ -1012,7 +1012,7 @@
         hooks: [{ id: 'patrol', label: '巡检与编局', on: 'after_reply', mode: 'background', per: 'round', debounceMs: 1500, concurrency: 'queue', failLimit: 3,
             rearm: REARM, hold: ['GENERATION_STARTED'], steps: [] },
           { id: 'gate', label: '当轮门控', on: 'user_message', mode: 'blocking', steps: [] }],
-        actions: [{ id: 'panel', label: '面板显隐', steps: [] }, { id: 'patrol', label: '立即巡检', steps: [] }, { id: 'replan', label: '重新编局', steps: [] }]
+        actions: [{ id: 'patrol', label: '立即巡检', steps: [] }, { id: 'replan', label: '重新编局', steps: [] }]
       };
       var files = { 'skill.json': JSON.stringify(manifest, null, 2), 'SKILL.md': '---\nname: ' + NAME + '\ndescription: ' + description + '\n---\n' + description + '\n' };
       Object.keys(prompts).forEach(function (key) { files['prompts/' + key + '.md'] = prompts[key]; });
@@ -1024,9 +1024,20 @@
           return { kuromaku: { phase: s ? s.phase : currentPhase('normal'), score: s && s.phase !== 'masked' ? s.score : null, reason: why, reasonText: reasonText(why),
             panel: getSettings().panel, apiReviewed: getSettings().apiReviewed } };
         },
+        /*
+         * 不进调度器、当场生效的动作：面板显隐只是界面开关，不该排在后台巡检后面、也不必挂任务牌留运行记录。
+         * （Skill 页现在用「面板显隐」开关；这里留着给 /skill run kuromaku-game panel 和旧的覆盖清单。）
+         */
+        direct: {
+          panel: function (_input, options) {
+            var on = !getSettings().panel;
+            if (options && options.dryRun) return { panel: on, dryRun: true };
+            saveSettings(on ? { panel: true, panelFolded: true } : { panel: false });
+            return { panel: on };
+          }
+        },
         run: function (id, input, options) {
           if (options && options.dryRun) return { action: id, dryRun: true, phase: currentPhase('normal') };
-          if (id === 'panel') { var on = !getSettings().panel; saveSettings({ panel: on }); return { panel: on }; }
           if (id === 'patrol') { armPatrol(0); return { queued: true }; }
           if (id === 'replan') return actions.replan();
           throw new Error('未知动作 ' + id);

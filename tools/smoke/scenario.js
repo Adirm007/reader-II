@@ -988,6 +988,122 @@ async function main() {
     }
   });
 
+  await step('行为包前端：黑幕悬浮球（显隐开关、灰球原因、茶会与棋盘两套皮、拖动吸边）、通用包默认排布与沙箱自定义前端', async () => {
+    const R = window.ReaderII, dock = R.packUi, runtime = R.skills, ui = R.agent, M = window.__ReaderIIModules, ctx = window.SillyTavern.getContext();
+    const vars = ctx.chatMetadata.variables || (ctx.chatMetadata.variables = {});
+    const oldPersona = vars.dream_persona, pack = 'smoke-pack-ui';
+    const unit = (name) => document.querySelector(`#reader-pack-dock .rp-pack[data-pack="${name}"]`);
+    const pointer = (el, type, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, button: 0, clientX: x, clientY: y }));
+    let preview = null;
+    try {
+      assert(dock, '前端宿主没有启动');
+      /* 一、黑幕：Skill 页的开关；人格不对时说清楚原因；选了人格后（聊天变量不发事件）由轮询带出悬浮球。 */
+      vars.dream_persona = 'reader';
+      ui.open('skills', 'kuromaku-game');
+      const toggle = await until(() => $('[data-k="ui-panel"]'), '「面板显隐」开关');
+      assert(!toggle.checked, '默认应关闭');
+      toggle.click();
+      await until(() => /当前聊天不显示：.*没有选择黑幕人格/.test($('#rk-note')?.textContent || ''), '人格不对时说明原因');
+      assert(!unit('kuromaku-game'), '人格不对时不该出现悬浮球');
+      vars.dream_persona = 'kuromaku';
+      ui.close();
+      const k = await until(() => unit('kuromaku-game'), '切到黑幕人格后出现悬浮球', 4000);
+      const ball = k.querySelector('.rp-ball'), panel = k.querySelector('.rp-panel');
+      assert(k.dataset.skin === 'tea', '面具期应是童话茶会');
+      assert(ball.dataset.dim === '1', '读者没启用时应是灰球（只读）');
+      assert(panel.hidden, '刚打开时只是一枚球');
+      ball.click();
+      await until(() => !panel.hidden, '点球展开面板');
+      assert(k.querySelector('.rp-title').textContent === '书页茶席' && k.querySelector('.rk-vignette svg'), '书页茶席与茶会小景');
+      assert(/暂时只读/.test(k.querySelector('.rp-note')?.textContent || '') && k.querySelector('[data-k="unmask"]').disabled, '灰球的原因写在面板里，掀桌按钮不可点');
+      for (const word of ['黑幕', '胜点', '棋盘']) assert(!panel.textContent.includes(word), '面具期面板出现了「' + word + '」');
+      const r0 = ball.getBoundingClientRect();
+      pointer(ball, 'pointerdown', r0.left + 20, r0.top + 20);
+      pointer(ball, 'pointermove', 60, r0.top + 90);
+      pointer(ball, 'pointerup', 60, r0.top + 90);
+      await until(() => ball.style.left === '8px', '松手吸到左边');
+      if (innerWidth >= 640) assert(parseFloat(panel.style.left) > 8 + 52, '球在左边时面板开在右侧：' + panel.style.left);
+      k.querySelector('[data-k="rp-fold"]').click();
+      await until(() => panel.hidden && k.dataset.open === '0', '收起成球');
+
+      /* 二、对弈期的黑白棋盘：同一份原生前端接一个假引擎（真引擎要后台模型才翻得了面），看胜点刻度、报价、封印、表单留字与两张终局卡。 */
+      let phase = 'unmasked', score = 12, listeners = [];
+      const settings = { panel: true, panelFolded: false, ballSide: 'right', ballY: 140 };
+      const tell = (why) => listeners.slice().forEach((fn) => fn(why));
+      const history = [{ id: 'h1', title: '雾港的第一封信', outcome: 'player_win', note: '赶在潮水之前', scoreAfter: 8 }, { id: 'h2', title: '断桥', outcome: 'kuromaku_win', note: '', scoreAfter: 12 }];
+      const board = () => ({ phase, ready: true, score: phase === 'unmasked' ? score : 0, victoryReady: false, notes: [], history,
+        stats: { totalGames: 2, playerWins: 1, kuromakuWins: 1, maxScore: 12, minScore: -3 },
+        declarations: [{ id: 'd1', exactText: '灯塔今夜不会熄灭', cost: 4, status: 'active', scopeSummary: '今夜' }],
+        activeGame: phase === 'unmasked' ? { title: '钟楼的第十三响', kuromakuWinCondition: '第三夜钟声响起前莫师傅坠楼', playerWinCondition: '第三夜之前阻止钟楼崩塌', deadlineOrClock: '第三夜钟声' } : null,
+        pendingQuote: phase === 'unmasked' ? { cost: 6, exactText: '艾琳今夜平安入睡', pricingReason: '保护范围很窄', scopeSummary: '仅今夜', kuromakuReply: '好吧，就这一夜。' } : null });
+      const fake = { getSettings: () => settings, saveSettings: (patch) => { Object.assign(settings, patch); tell('settings'); return settings; },
+        publicView: board, reason: () => '', reasonText: () => '', onChange: (fn) => { listeners.push(fn); return () => { listeners = listeners.filter((x) => x !== fn); }; },
+        unmask: async () => null, confirmQuote: async () => true, cancelQuote: async () => null, victory: async () => null,
+        declare: async () => ({ judge: { decision: 'quoted', cost: 6, kuromakuReply: '再加一点筹码。', exactText: '测试·草稿' } }) };
+      preview = M.createKuromakuPanel({}, {}, fake, {
+        register: (p) => dock.register(Object.assign({}, p, { name: 'kuromaku-preview', order: 1, folder: 'ws:/skills/kuromaku-preview/ui' })),
+        refresh: (name, now) => dock.refresh(name, now)
+      });
+      const c = await until(() => unit('kuromaku-preview'), '棋盘预览');
+      await until(() => c.dataset.open === '1' && c.querySelector('.rk-rank'), '棋盘面板');
+      assert(c.dataset.skin === 'chess' && c.querySelector('.rp-title').textContent === '黑幕的棋盘', '对弈期是黑白棋盘');
+      assert(c.querySelector('.rp-ball-badge').textContent === '12', '球角标着胜点');
+      const fills = Array.from(c.querySelectorAll('.rk-rank span'), (s) => s.style.width);
+      assert(fills.length === 10 && fills[0] === '100%' && fills[1] === '100%' && fills[2] === '40%' && fills[3] === '0%', '胜点刻度：' + fills.join(','));
+      assert(/6 胜点/.test(c.querySelector('.rk-quote .rk-cost').textContent) && c.querySelector('.rk-seal') && c.querySelector('.rk-history li[data-out="k"]'), '报价、封印与棋谱');
+      c.querySelector('[data-k="declare"]').click();
+      const area = await until(() => c.querySelector('[data-f="text"]'), '宣言表单');
+      area.value = '测试·草稿';
+      score = 13; tell('floors');
+      await until(() => c.querySelector('.rp-ball-badge').textContent === '13', '状态变了要重画');
+      assert(c.querySelector('[data-f="text"]').value === '测试·草稿', '重画后表单里的字还在');
+      c.querySelector('[data-k="send"]').click();
+      await until(() => /黑幕开价/.test(c.querySelector('.rp-feedback')?.textContent || ''), '审题结果');
+      if (window.__smokeShot) await window.__smokeShot('pack-chess');
+      phase = 'submitted'; tell('load');
+      await until(() => c.querySelector('.rk-state[data-phase="submitted"] svg'), '屈服终局卡');
+      phase = 'defeated'; tell('load');
+      await until(() => c.querySelector('.rk-state[data-phase="defeated"] svg') && c.querySelector('.rk-history[open]'), '完胜终局卡与展开的棋谱');
+      preview.dispose(); preview = null;
+      await until(() => !unit('kuromaku-preview'), '注销后撤下');
+
+      /* 三、通用包：不写前端也有默认排布；带 confirm 的动作先确认。再写一份沙箱自定义前端：收数据 → 请求动作（宿主确认）→ 拿结果 → 自己收起。 */
+      if (runtime.get(pack)) await runtime.remove(pack);
+      const b = M.skillSchema.skeleton(pack, '冒烟面板'), m = JSON.parse(b.files['skill.json']);
+      m.actions = [{ id: 'tally', label: '记一笔', confirm: true, steps: [] }];
+      b.files['skill.json'] = JSON.stringify(m);
+      await runtime.install(b);
+      await runtime.enable(pack, 'global', true);
+      await R.vfs.write(runtime.storage(pack).chat + '/state.json', JSON.stringify({ gold: 7, mood: '晴' }));
+      assert(dock.setShown(pack, true).visible, '启用的包打开「面板显隐」后应出现');
+      const g = await until(() => unit(pack), '通用包悬浮球');
+      assert(['cafe', 'summer', 'ink'].includes(g.dataset.skin) && g.querySelector('.rp-glyph').textContent === '冒', '默认排布跟读者主题，球上是标题首字');
+      g.querySelector('.rp-ball').click();
+      await until(() => g.querySelector('.rp-kv') && /gold/.test(g.querySelector('.rp-kv').textContent), '默认排布列出 state.json');
+      g.querySelector('[data-k="rp-act"][data-id="tally"]').click();
+      await until(() => g.querySelector('.rp-confirm'), '带 confirm 的动作先确认');
+      g.querySelector('[data-k="rp-yes"]').click();
+      await until(() => /已完成/.test(g.querySelector('.rp-feedback')?.textContent || ''), '动作完成');
+      await R.vfs.write(`ws:/skills/${pack}/ui/ui.json`, JSON.stringify({ title: '冒烟账本', icon: '账', accent: '#3a6ea5' }));
+      await R.vfs.write(`ws:/skills/${pack}/ui/panel.html`, '<div id="v">…</div><script>ReaderPack.on(function (s) {'
+        + ' document.getElementById("v").textContent = "gold=" + (s.state && s.state.gold);'
+        + ' if (s.state && s.state.gold === 7 && !window.asked) { window.asked = 1; ReaderPack.act("tally").then(function () { ReaderPack.fold(); }, function (e) { document.body.textContent = "ERR " + e.message; }); }'
+        + ' });</' + 'script>');
+      const frame = await until(() => g.querySelector('iframe.rp-frame'), '自定义前端载入');
+      assert(frame.getAttribute('sandbox') === 'allow-scripts' && !frame.contentDocument, '沙箱不带同源权限，父页面读不到里面');
+      await until(() => g.querySelector('.rp-over .rp-confirm'), '沙箱请求的动作由宿主二次确认', 6000);
+      g.querySelector('.rp-over [data-k="rp-yes"]').click();
+      await until(() => g.dataset.open === '0', '动作成功后自定义前端自己收起', 6000);
+      assert(g.querySelector('.rp-glyph').textContent === '账' && g.dataset.accent === '1', 'ui.json 的图标与点缀色');
+    } finally {
+      if (preview) preview.dispose();
+      try { dock.setShown('kuromaku-game', false); } catch { /* ignore */ }
+      if (runtime.get(pack)) { try { dock.setShown(pack, false); } catch { /* ignore */ } await runtime.remove(pack); }
+      if (oldPersona === undefined) delete vars.dream_persona; else vars.dream_persona = oldPersona;
+      ui.open('director');
+    }
+  });
+
   await step('全程没有新的报错', async () => {
     const errors = (window.__readerIIProbe && window.__readerIIProbe.errors || []).map((item) => item.text);
     assert(errors.length === 0, errors.join(' | ').slice(0, 400));

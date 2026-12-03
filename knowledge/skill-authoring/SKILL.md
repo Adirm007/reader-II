@@ -13,7 +13,7 @@ description: 编写、修改与调试 Reader-II Skill 行为包：ws:/skills/<�
 
 - **纯知识（助手技能）**：目录内有 `SKILL.md` 且**没有** `skill.json`。同目录下的其他相对路径文件自动挂为 `kb:/<name>/<路径>` 参考文件。
 - **行为包**：目录内有 `skill.json`（`schema: "reader-ii-skill/1"`）。其 `SKILL.md` 仍会登记进【知识】目录，简介优先取 `skill.json` 的 `description`。
-- 行为包允许的文件路径只有：`skill.json`、`SKILL.md`、`prompts/*.md`、`scripts/*.js`、`data/*`（首次运行时复制到 `scope` 对应的存储目录）。
+- 行为包允许的文件路径只有：`skill.json`、`SKILL.md`、`prompts/*.md`、`scripts/*.js`、`data/*`（首次运行时复制到 `scope` 对应的存储目录），以及可选的自定义前端 `ui/*`（`.html`/`.css`/`.svg`/`.json`/`.js`/`.md`/`.txt`，见第 9 节）。
 - 运行时数据存放在 `ws:/skills-data/<name>/`（`global/`、`cards/<卡哈希>/`、`chats/<聊天哈希>/`，后者含 `state.json`、`ledger.json`、`slots.json`、`checkpoints/`、`runs/`）。
 
 ## 2. 标准工作流
@@ -153,3 +153,22 @@ description: 每轮收楼后提炼一句现场备忘，供下轮生成前注入
   "actions": []
 }
 ```
+
+## 9. 前端（可选）：悬浮球与面板
+
+每个行为包都自带**默认前端**：用户在「Skill」页打开该包的「面板显隐」后，屏幕边上出现一枚悬浮球，点开是面板，默认排布列出启用状态、最近运行、`state.json` 的内容与手动动作按钮。**用户没有提出界面要求时，不要写任何前端文件**，专心把功能做对，默认前端就够用。
+
+只有用户明确想要自己的外观（“把面板做成……的样子”“换个图标”）时，才在 `ws:/skills/<name>/ui/` 下写这些文件（都可选，写哪几个看需求）：
+
+- `ui/ui.json`：选项。`title` 面板标题（≤40 字）；`icon` 球上显示的 1–4 个字符（没有 `ball.svg` 时用）；`accent` 默认排布的点缀色 `#rrggbb`；`frame` 取 `"card"`（默认：宿主提供标题栏与收起/关闭按钮）或 `"bare"`（不要标题栏，角上只留一个收起钮）；`width` 面板宽 240–560；`height` 面板正文最高 120–900；`data` 交给前端的存储文件（相对 `scope` 存储目录，最多 8 个，默认 `["state.json"]`；状态里有不该给用户看的东西时，改成只列一个公开文件）；`show: true` 包启用后默认显示悬浮球（用户仍可关）。只改颜色、标题、图标时写它就够，不必写 HTML。
+- `ui/ball.svg`：悬浮球图案（约 64×64 的视框，按圆形裁切；当图片显示，SVG 里的脚本不执行）。
+- `ui/panel.html`：替换默认排布的面板正文，HTML 片段或完整文档均可；`ui/panel.css` 是附加样式。它运行在**沙箱 iframe** 里：可用内联 `<style>`、`<script>`、SVG 与 data URI；外链脚本、样式、图片、字体与一切网络请求都会被拦下，也碰不到酒馆页面、存储和别的包；页面若试图跳转到别处会被当场停用。`alert`/`confirm`/表单提交在沙箱里不可用。
+
+iframe 里有全局对象 `ReaderPack`：
+
+- `ReaderPack.on(fn)`：数据每次变化回调 `fn(state)`，注册时若已有数据会立刻回调一次；也可以监听 `window` 的 `readerpack` 事件（`event.detail` 即数据）。
+- `ReaderPack.state`：最近一份数据。通用包的结构是 `{ pack:{name,title,version,description}, status:{enabled,paused,running,lastRun}, state, data:{"<文件>":内容}, actions:[{id,label,confirm,input}], chat:{name,user,char}, theme, ready }`；`state` 即 `data["state.json"]`，`.json` 文件已解析成对象；新聊天里可能还是空的，要画好空态。
+- `ReaderPack.act(id, input)`：运行本包 `actions[]` 里的动作，返回 Promise（成功给结果，失败给 Error）。清单里 `confirm: true` 的动作由宿主先弹二次确认；动作照常走运行时的权限、确认与改动记录；同一时间只跑一个。
+- `ReaderPack.fold()`：收起成悬浮球；`ReaderPack.openSkill()`：打开本包的「Skill」页。iframe 高度随 `<body>` 内容自动调整，超出时面板内滚动。
+
+写完后用 `skill_status` 查看返回里的 `frontend`：那就是面板此刻收到的 `ReaderPack.state`，照着它的实际字段写渲染。内置的代码型包（导演除外，它有自己的页面）也可以在同名目录的 `ui/` 下放这几份文件换外观（不需要 `skill.json`），数据与可用动作同样以 `skill_status` 的 `frontend` 为准；删除 `ui/` 目录即恢复原样。

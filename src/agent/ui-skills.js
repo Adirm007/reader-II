@@ -76,6 +76,8 @@
       if (!stops.length) {
         stops.push(api.on('change', schedule));
         if (jobs) stops.push(jobs.onChange(function (job) { if (job.owner === selected) schedule(); }));
+        var d = dock();
+        if (d && typeof d.on === 'function') stops.push(d.on(schedule));
         /* 知识库重新登记了某一份（助手自己写的、别处改的）：列表当场跟上；正在看、还没改过的那一份重新读。 */
         if (kb && kb.on) stops.push(kb.on(function (name) {
           if (kbEdit && kbEdit.mode === 'edit' && (!name || name === kbEdit.name)) kbEdit.stale = true;
@@ -94,6 +96,15 @@
       }, 120);
     }
     function kuro() { try { return view.kuromaku ? view.kuromaku() : null; } catch (_) { return null; } }
+    function dock() { try { return view.packUi ? view.packUi() : null; } catch (_) { return null; } }
+    /* 「面板显隐」：每个行为包都有一枚可开关的悬浮球（ui-packs.js）。开着却没出现时，把原因写在开关旁边。 */
+    function panelRow() {
+      var d = dock();
+      if (!d || selected === DIRECTOR) return '';
+      var on = d.shown(selected), why = on ? d.why(selected) : '';
+      var hint = !on ? '打开后在屏幕边上显示一枚悬浮球，点开即是面板' : why ? '当前不显示：' + why : '悬浮球在屏幕边上，点开即是面板';
+      return '<div class="ra-row">' + c.switchField('ui-panel', on, '面板显隐', esc(hint)) + (d.custom(selected) ? badge('自定义前端', 'is-ok') : '') + '</div>';
+    }
     function schedule() {
       if (!visible || refreshTimer) return;
       refreshTimer = setTimeout(function () {
@@ -142,7 +153,8 @@
         + (pkg.error ? pre(pkg.error) : '') + (m.description ? '<p class="ra-note">' + esc(m.description) + '</p>' : '')
         + (cachedRuns[0] ? '<div class="ra-kv"><b>最近运行</b><span>' + esc(runLabel(cachedRuns[0])) + '</span></div>' : '')
         + (stalled ? '<div class="ra-kv"><b>自动暂停</b><span>' + esc(s.pausedHooks.join('、')) + '</span></div>' : '')
-        + (s.kuromaku ? '<div class="ra-kv"><b>当前聊天</b><span>' + esc(s.kuromaku.reasonText || '运行中') + '</span></div><div class="ra-kv"><b>面板</b><span>' + (s.kuromaku.panel ? '显示中' : '已隐藏（「面板显隐」可打开）') + '</span></div>' : '')
+        + (s.kuromaku ? '<div class="ra-kv"><b>当前聊天</b><span>' + esc(s.kuromaku.reasonText || '运行中') + '</span></div>' : '')
+        + panelRow()
         + '<div class="ra-row">' + c.switchField('global', !!levels.global, '全局') + c.switchField('card', levels.card == null ? !!levels.global : !!levels.card, '这张卡')
         + (levels.card == null ? '' : button('inherit-card', '卡层跟随'))
         + c.selectField('chat', '聊天', [['follow', '跟随'], ['on', '开'], ['off', '关']], levels.chat == null ? 'follow' : levels.chat ? 'on' : 'off') + '</div>'
@@ -400,6 +412,14 @@
       var k = target.dataset.k;
       try {
         if (kb && k && k.indexOf('kb-on:') === 0) { kb.setEnabled(k.slice(6), target.checked); schedule(); }
+        else if (k === 'ui-panel') {
+          var d = dock();
+          if (d) {
+            var r = d.setShown(selected, target.checked);
+            say(!r.shown ? '已关闭面板。' : r.visible ? '已打开：关掉助手窗口后，屏幕边上的悬浮球点开即是面板。' : '已打开，但当前聊天不显示：' + (r.why || '条件还不满足'), r.shown && !r.visible);
+          }
+          schedule();
+        }
         else if (k === 'global' || k === 'card' || k === 'chat') {
           var v = k === 'chat' ? target.value === 'follow' ? null : target.value === 'on' : target.checked;
           Promise.resolve(api.enable(selected, k, v)).then(schedule).catch(function (e) { say(e.message, true); schedule(); });

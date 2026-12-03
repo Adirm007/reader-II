@@ -148,7 +148,7 @@
     var jobs = modules.createJobBoard();
     var jobFloat = null;
     var director = null;
-    var kuromaku = null, kuromakuPanel = null;
+    var kuromaku = null, kuromakuPanel = null, packDock = null;
     function promptRuntime() { var core = resolveCore(); return core && core.prompt || null; }
     var runtime = modules.createSkillRuntime({ env: env, kit: kit, llm: llm, vfs: vfs, agent: agent, registry: registry, journal: journal,
       jobs: jobs, prompt: promptRuntime, open: function (name) { if (ui) ui.open('skills', name); } });
@@ -175,7 +175,10 @@
         runtime.on(function (ev) { if (ev === 'settings' || ev === 'refresh') director.syncSuspended(); });
       }
     } catch (error) { env.console.warn('[ReaderII] 黑幕启动失败', error); }
-    var removeSkillEntries = modules.installSkillEntries(runtime, registry, env, kit);
+    var removeSkillEntries = modules.installSkillEntries(runtime, registry, env, kit, {
+      /* skill_status 附上前端此刻收到的数据（ReaderPack.state），助手写自定义前端时照着它来。 */
+      frontend: function (name) { return packDock ? packDock.view(name) : null; }
+    });
     ui = modules.createAgentUi(env, kit, agent, memory, llm, {
       updates: updates,
       netUi: function (panel) { return modules.createNetUi(env, kit, agent, { net: net, secrets: secrets, mcp: mcp, companion: companion, web: web }, panel); },
@@ -185,6 +188,7 @@
       lobby: function () { return lobby; },
       director: director, jobs: jobs, skills: runtime, knowledge: skills,
       kuromaku: function () { return kuromaku; },
+      packUi: function () { return packDock; },
       float: function () { return jobFloat; }
     });
     try {
@@ -198,7 +202,11 @@
       });
       if (director) director.onChange(function (reason) { if (reason === 'settings') jobFloat.sync(); });
     } catch (error) { env.console.warn('[ReaderII] 状态浮窗启动失败', error); }
-    try { if (kuromaku) kuromakuPanel = modules.createKuromakuPanel(env, kit, kuromaku); } catch (error) { env.console.warn('[ReaderII] 黑幕面板启动失败', error); }
+    /* 行为包的悬浮球与面板（ui-packs.js）：通用包走默认排布或它自带的 ui/ 前端；黑幕登记自己的原生前端（童话茶会 / 黑白棋盘）。 */
+    try {
+      packDock = modules.createPackDock(env, kit, { runtime: runtime, vfs: vfs, jobs: jobs, open: function (name) { if (ui) ui.open('skills', name); } });
+    } catch (error) { env.console.warn('[ReaderII] 行为包前端启动失败', error); }
+    try { if (kuromaku && packDock) kuromakuPanel = modules.createKuromakuPanel(env, kit, kuromaku, packDock); } catch (error) { env.console.warn('[ReaderII] 黑幕面板启动失败', error); }
 
     connectors.refresh();
     try { memory.install(); } catch (error) { env.console.warn('[ReaderII] 记忆系统启动失败', error); }
@@ -259,11 +267,12 @@
     var api = {
       version: modules.READER_AGENT_VERSION, ready: true, carrier: env.carrier,
       agent: Object.assign(agent, { open: ui.open, close: ui.close }),
-      lobby: lobby, director: director, jobs: jobs, skills: runtime, knowledge: skills, kuromaku: kuromakuApi,
+      lobby: lobby, director: director, jobs: jobs, skills: runtime, knowledge: skills, kuromaku: kuromakuApi, packUi: packDock,
       memory: memory, kit: kit, llm: llm, vfs: vfs, updates: updates, mcp: mcp, companion: companion, net: net,
       dispose: function () {
         try { if (jobFloat) jobFloat.dispose(); } catch (error) { /* ignore */ }
         try { if (kuromakuPanel) kuromakuPanel.dispose(); } catch (error) { /* ignore */ }
+        try { if (packDock) packDock.dispose(); } catch (error) { /* ignore */ }
         try { if (kuromaku) kuromaku.dispose(); } catch (error) { /* ignore */ }
         try { if (director) director.dispose(); } catch (error) { /* ignore */ }
         removeSkillEntries(); runtime.dispose();

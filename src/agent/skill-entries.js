@@ -1,7 +1,8 @@
 (function (root) {
   'use strict';
   var modules = root.__ReaderIIModules = root.__ReaderIIModules || {};
-  function installSkillEntries(runtime, registry, env, kit) {
+  function installSkillEntries(runtime, registry, env, kit, options) {
+    var opts = options || {};
     function items() {
       return runtime.list().map(function (p) { return { name: p.name, title: p.title, source: p.source, actions: (p.manifest.actions || []).map(function (a) { return a.id; }), error: p.error }; });
     }
@@ -13,7 +14,13 @@
     }
     add('skill_list', [], items);
     add('skill_validate', [['bundle','json',true]], function (a) { return runtime.validate(a.bundle); });
-    add('skill_status', [['name','string',true]], function (a) { return runtime.status(a.name); });
+    add('skill_status', [['name','string',true]], async function (a) {
+      var status = runtime.status(a.name);
+      if (!status || typeof opts.frontend !== 'function') return status;
+      var view = null;
+      try { view = await opts.frontend(a.name); } catch (_) { view = null; }
+      return view ? Object.assign({}, status, { frontend: view }) : status;
+    });
     add('skill_run', [['name','string',true],['action','string'],['input','json'],['dryRun','boolean']], function (a, tc) {
       return runtime.run(a.name, a.action, a.input, { dryRun: !!a.dryRun, parentSignal: tc.signal });
     });

@@ -318,6 +318,9 @@
       opts = opts || {};
       var item = requireItem(name), m = item.manifest;
       if (item.error) throw new Error(item.error);
+      /* 代码型包的「当场动作」（界面开关一类）：不排队、不挂牌、不留运行记录，直接交给包自己。 */
+      var direct = entry && item.code && item.code.direct && typeof item.code.direct[entry] === 'function' ? item.code.direct[entry] : null;
+      if (direct) return Promise.resolve().then(function () { return direct(input == null ? {} : input, { dryRun: !!opts.dryRun }); });
       var spec = (m.actions || []).concat(m.exports || [], m.hooks || []).find(function (s) { return s.id === entry || !entry; });
       if (!spec) throw new Error('没有动作 ' + String(entry || ''));
       var stack = opts.stack || [];
@@ -729,6 +732,8 @@
         return packages.install(input, opts);
       }, export: packages.export, remove: packages.remove, status: status, runs: runs, data: data, clearData: clearData,
       getSettings: settings, saveSettings: saveSettings, configure: configure, enable: enable, pause: pause, run: run,
+      /* 这个包在当前聊天的存储目录（root / global / card / chat / run）；前端宿主按清单的 scope 读 state.json。 */
+      storage: function (name) { return paths(name, owner()); },
       report: report, preflight: preflight, allowDeclared: allowDeclared,
       approvals: { list: function () { return Array.from(waiting.values()).filter(function (w) { return w.owner === key(); }).map(function (w) { return Object.assign({}, w.detail, { id: w.id, skill: w.skill, detail: w.detail }); }); },
         approve: approve, reject: function (id) { var w = waiting.get(id); if (!w || w.owner !== key()) return false; w.resolve('deny'); return true; } },
