@@ -8,7 +8,7 @@ import { kuromakuModule } from '../build.mjs';
 
 const read = (file) => fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const plain = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
-const FILES = ['src/reader-env.js', 'src/agent/kernel.js', 'src/agent/turns.js', 'src/agent/director-core.js', 'src/agent/skill-expr.js', 'src/agent/skill-schema.js', 'src/agent/skill-copy.js', 'reader-kuromaku-text', 'src/kuromaku-copy.js', 'src/agent/kuromaku.js'];
+const FILES = ['src/reader-env.js', 'src/agent/kernel.js', 'src/agent/turns.js', 'src/agent/protocol.js', 'src/agent/agent-loop.js', 'src/agent/director-core.js', 'src/agent/director-wb.js', 'src/agent/director.js', 'src/agent/skill-expr.js', 'src/agent/skill-schema.js', 'src/agent/skill-copy.js', 'reader-kuromaku-text', 'src/kuromaku-copy.js', 'src/agent/kuromaku.js'];
 
 function load() {
   const ctx = vm.createContext({ console, setTimeout, clearTimeout, AbortController });
@@ -18,12 +18,18 @@ function load() {
 const { M: SHARED } = load();
 const copy = SHARED.kuromakuCopy, core = SHARED.kuromakuCore;
 
-const MASKED_BRIEF = '【世界暗流与局势简报】\n【当前承接与暗涌氛围】港口的雾比往常更早地漫上石阶，鱼市的叫卖声里夹着一种说不清的迟疑，像是每个人都在等一声迟迟不来的钟响。\n【本轮暗线推进与NPC动向】灯塔看守连续三夜没有点灯，他把一封没有署名的信塞进了渡口的木箱。\n【戏剧张力与本轮落点】艾琳正准备在今夜出海寻人，渡口风浪与暗礁逼近，将去留的反应留给林。\n【本轮硬红线】艾琳已经确认的事实不可改写。';
-const BOARD_BRIEF = '【黑幕棋盘简报】\n【棋盘明面（公开信息 · 可自然体现在正文、来信与茶席中）】当前胜点 0 / 50。\n【棋盘暗流（仅作后台局势驱动 · 严禁角色提前嘴碎自爆未揭晓诡计）】钟楼的齿轮被换成了更脆的铜。';
+const MASKED_BRIEF = '【世界暗流与局势简报】\n【当前承接与现场余温】港口的雾比往常更早地漫上石阶，鱼市的叫卖声里夹着一种说不清的迟疑，像是每个人都在等一声迟迟不来的钟响。\n【在场活人状态与独立羁绊】艾琳嘴硬心软地替老莫留了热汤，两人暗中瞒着彼此守着旧灯塔的债务。\n【本轮暗线推进与客观时钟】灯塔看守连续三夜没有点灯，他把一封没有署名的信塞进了渡口的木箱。\n【情绪温差与戏剧重锤】艾琳正准备在今夜出海寻人，渡口风浪与暗礁逼近，将去留的抉择权留给林。\n【本轮硬红线与纠偏】艾琳已经确认的事实不可改写。';
+const BOARD_BRIEF = '【黑幕棋盘简报】\n【棋盘明面（公开信息 · 可自然体现在正文、来信与茶席中）】当前胜点 0 / 50。\n【棋盘暗流（仅供后台局势与人物演活驱动 · 严禁角色提前嘴碎自爆未揭晓诡计）】钟楼的齿轮被换成了更脆的铜。';
 const GAME = { title: '钟楼的第十三响', kuromakuWinCondition: '第三夜钟声响起前莫师傅坠楼', playerWinCondition: '第三夜之前阻止钟楼崩塌', deadlineOrClock: '第三夜钟声',
-  publicTaunt: '钟摆已经在你的头顶数到第十二下了。', hiddenScheme: { blackBoxesUsed: ['钟楼夹层'], declarationExploits: [], beats: [{ beat: 1, name: '换齿', goal: '换掉承重齿轮并锁死暗门' }], fallbackPivot: '引爆渡口火油' } };
-const planner = (extra = {}) => ({ thought: '暗面思考', worldMadnessPlan: { theme: '潮水记得一切', erosions: [{ id: 'e1', target: '灯塔', baseline: '照常点灯', distortion: '灯油里掺了海水', stage: 'latent', observableSigns: '灯光发暗偏绿' }] },
-  longTermArc: { title: '雾港残钟', targetCherished: '艾琳', loveShieldNote: '', strategySummary: '蓄势后收紧绞索' }, activeGame: null, prunedFacts: [], turnBrief: MASKED_BRIEF, ...extra });
+  publicTaunt: '钟摆已经在你的头顶数到第十二下了。', hiddenScheme: { blackBoxesUsed: ['钟楼夹层'], declarationExploits: [],
+    beats: [{ beat: 1, name: '换齿', sceneAndPressure: '老莫在暴雨中独自爬上钟楼换油，楼下艾琳还在替他温酒', emotionalKnife: '老莫临死前还攥着准备还给艾琳的债条', goal: '换掉承重齿轮并锁死暗门' }],
+    fallbackPivot: '引爆渡口火油' } };
+const planner = (extra = {}) => ({ thought: '暗面思考',
+  stageAnchors: { sourceElements: ['鱼市停摆的钟声', '艾琳柜台下的旧债条'], soilNote: '深挖雾港既有灯塔与酒馆羁绊，并从黑匣子置入腐化油料' },
+  castAndBonds: [{ name: '艾琳', role: '酒馆老板娘，记账刻板却总替熟客留热汤', desireAndWeakness: '守住父亲留下的小酒馆', independentLink: '与老莫共同瞒着一笔十年前的沉船旧债', tragedyUse: '先让她在雨夜与主角建立滚烫信任，再以旧债连环引爆' }],
+  worldMadnessPlan: { theme: '潮水记得一切', erosions: [{ id: 'e1', target: '灯塔', baseline: '照常点灯', distortion: '灯油里掺了海水', stage: 'latent', observableSigns: '灯光发暗偏绿' }] },
+  longTermArc: { title: '雾港残钟', targetCherished: '艾琳', loveShieldNote: '', strategySummary: '蓄势后收紧绞索', objectiveClock: ['第一夜子时：灯塔熄火', '第三夜钟响：钟楼倾塌'] },
+  activeGame: null, prunedFacts: [], turnBrief: MASKED_BRIEF, ...extra });
 const patrol = (extra = {}) => ({ summary: '一轮', newConfirmedFacts: [], factGapsNoted: [], cherishedUpdates: [], madnessUpdates: [],
   transitions: { unmaskTriggered: false, triggerSubmitted: false, triggerDefeated: false, triggerRestart: false, reason: '' },
   gameResolution: { outcome: 'ongoing', deltaScore: 0, recordNote: '' }, declarationUpdates: [], strategyEval: { level: 'S0', needReplan: false, replanReason: '', patchNote: '' },
@@ -114,10 +120,11 @@ test('文案：助手四张人设卡、公开棋盘块（面具期为空）、�
   const g = copy.guard(dirty);
   assert.ok(g.ok && !g.text.includes('黑幕') && g.text.includes('木箱。') && plain(g.hit).includes('黑幕'));
   assert.equal(copy.guard('【棋盘明面】胜点 3。').ok, false, '剥完不成文就不用');
-  /* Skill 提示词不绑典故母题、不塞具体典故模板、不喂放水破绽，也不加保护主角战力的导演禁令 */
+  /* Skill 提示词融合导演活人悲剧工艺，但不绑典故母题、不塞典故模板、不喂放水破绽，也不加保护主角战力的导演禁令 */
   const allPrompts = Object.values(copy.prompts()).join('\n');
   assert.ok(!/literaryMotif|fairClue|俄耳甫斯|忒修斯|麦克白|威尼斯商人|可察觉的线索|无故削弱封印|刚好强半阶/.test(allPrompts));
-  assert.ok(copy.prompts().planner.includes('全力将杀') && copy.prompts().planner.includes('你需要它就有'));
+  assert.ok(copy.prompts().planner.includes('全力将杀') && copy.prompts().planner.includes('你需要它就有') && copy.prompts().planner.includes('castAndBonds') && copy.prompts().planner.includes('交付前铁血自检闭环'));
+  assert.ok(copy.prompts().patrol.includes('区分“给正文模型理解”与“直接给玩家看”') && copy.prompts().patrol.includes('正文一线去 AI 味纠偏红线'));
 });
 
 /* ---------- 纯 op ---------- */
@@ -185,12 +192,15 @@ test('首次激活：吞噬一次导演大纲编出初始计划；面具期简�
   assert.equal(s.phase, 'masked'); assert.equal(s.needPlanner, false);
   assert.equal(s.absorbedDirectorMeta.volumeId, 'v1');
   assert.equal(w.calls[0].input.absorbedDirectorOutline, '导演大纲：灯塔与钟楼。');
-  assert.ok(w.calls[0].system.startsWith('# 黑幕棋盘 · 编局与实时策略重写协议') && w.calls[0].system.includes('手捧《林》'));
+  assert.ok(w.calls[0].system.startsWith('# 黑幕棋盘 · 编局、活人悲剧架构与实时策略重写协议') && w.calls[0].system.includes('手捧《林》'));
+  assert.equal(s.stageAnchors.sourceElements[0], '鱼市停摆的钟声');
+  assert.equal(s.castAndBonds[0].name, '艾琳');
+  assert.equal(s.longTermArc.objectiveClock.length, 2);
   const brief = await w.api.brief('normal');
   assert.ok(brief.startsWith('【世界暗流与局势简报】') && !brief.includes('黑幕'));
   await w.patrol();
   assert.equal(w.calls.length, 1, '开场白那一楼已经算巡检过');
-  assert.equal(w.api.suspendsDirector(), '当前聊天由黑幕行为包接管后台执导');
+  assert.equal(w.api.suspendsDirector(), '当前聊天由黑幕主导，与分卷导演互斥');
   assert.equal(plain(w.api.publicView()).phase, 'masked');
   assert.deepEqual(Object.keys(plain(w.api.publicView())).sort(), ['phase', 'ready']);
 });
@@ -216,7 +226,7 @@ test('当轮门控：MESSAGE_SENT 判出识破立刻摘面具；巡检后接着�
   assert.equal(s.justUnmasked, false); assert.equal(s.activeGame.id, 'g_1'); assert.equal(s.score, 0);
   assert.equal(await w.api.brief('normal'), BOARD_BRIEF);
   const pub = JSON.stringify(plain(w.api.publicView()));
-  assert.ok(pub.includes('钟楼的第十三响') && !/hiddenScheme|loopholeNotes|baselineAssessment|erosions|longTermArc|钟楼夹层/.test(pub));
+  assert.ok(pub.includes('钟楼的第十三响') && !/hiddenScheme|loopholeNotes|baselineAssessment|erosions|longTermArc|stageAnchors|castAndBonds|objectiveClock|sceneAndPressure|emotionalKnife|钟楼夹层/.test(pub));
   /* Swipe 最后一楼：巡检过的那一份对不上了，退回门控之后、巡检之前（仍是摘面具当轮）。 */
   w.chat[w.chat.length - 1].mes = '她换了一种笑法。';
   s = w.state();
@@ -319,10 +329,44 @@ test('配置：manifest.settings 通过 schema 校验；自定义最大输出 to
   assert.equal(patrolCall.maxTokens, 6144);
   assert.equal(patrolCall.timeoutMs, 360000);
   assert.equal('literaryMotif' in patrolCall.input, false);
+  assert.equal(patrolCall.input.castAndBonds[0].name, '艾琳');
+  assert.equal(patrolCall.input.stageAnchors.sourceElements[0], '鱼市停摆的钟声');
 
   w.queue('declaration_judge', { decision: 'approved', cost: 1, exactText: '门外此刻无人', scopeSummary: '门外', loopholeNotes: '窗外不算', kuromakuReply: '好呀。' });
   await w.api.declare('门外此刻无人', null, 'panel');
   const judgeCall = w.calls.find((c) => c.name === 'declaration_judge');
   assert.equal(judgeCall.maxTokens, 6144);
   assert.equal(judgeCall.timeoutMs, 360000);
+});
+
+test('互斥：黑幕主导当前聊天时，原版分卷导演无法开启、开卷、巡检、重构、恢复或插话；切回其他人格后解锁', async () => {
+  const w = world({ replies: { planner: [planner()] } });
+  const kit = {
+    context: () => ({ getCurrentChatId: () => 'chat-1', characterId: 0, characters: [{ avatar: 'card.png', name: '角色' }], name1: '林', name2: '角色',
+      chat: w.chat, extensionSettings: {}, saveSettingsDebounced() {} }),
+    rawChat: () => w.chat, cleanText: (t) => String(t == null ? '' : t),
+    readChatValue: (k) => w.vars[k], writeChatValue: (k, v) => { w.vars[k] = v; return true; },
+    names: () => ({ user: '林', char: '角色', chat: 'chat-1' }), localRead: (_k, f) => f, localWrite() {}, on: () => null
+  };
+  const dir = w.M.createDirector({ host: w.ctx, console }, kit, {}, {
+    vfs: { readText: async () => null, write: async () => {}, remove: async () => {} },
+    suspended: () => w.api.suspendsDirector(),
+    onHost: () => ({ stop() {} })
+  });
+  await w.api.ensure();
+  assert.ok(dir.getStatus().suspendedBy.includes('互斥'));
+  assert.equal(dir.injectable(), false);
+  assert.throws(() => dir.setChatEnabled(true), /互斥/);
+  await assert.rejects(() => dir.activate(), /互斥/);
+  await assert.rejects(() => dir.patrolNow(), /互斥/);
+  await assert.rejects(() => dir.restructureNow(), /互斥/);
+  await assert.rejects(() => dir.resume(), /互斥/);
+  await assert.rejects(() => dir.submitFeedback('请调整节奏'), /互斥/);
+
+  /* 切回普通读者人格：互斥立刻解除，允许开启本聊天导演。 */
+  w.vars.dream_persona = 'reader';
+  assert.equal(dir.syncSuspended(), false);
+  assert.equal(dir.getStatus().suspendedBy, '');
+  assert.equal(dir.setChatEnabled(true), true);
+  dir.dispose();
 });

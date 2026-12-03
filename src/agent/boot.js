@@ -170,6 +170,10 @@
         open: function (name, options) { if (ui) ui.open('skills', name, options); }
       });
       agent.setKuromaku(kuromaku);
+      if (director && typeof director.syncSuspended === 'function') {
+        kuromaku.onChange(function () { director.syncSuspended(); });
+        runtime.on(function (ev) { if (ev === 'settings' || ev === 'refresh') director.syncSuspended(); });
+      }
     } catch (error) { env.console.warn('[ReaderII] 黑幕启动失败', error); }
     var removeSkillEntries = modules.installSkillEntries(runtime, registry, env, kit);
     ui = modules.createAgentUi(env, kit, agent, memory, llm, {

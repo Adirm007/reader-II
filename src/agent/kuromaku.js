@@ -27,8 +27,8 @@
   var SLOT_KEY = 'kuromaku';
   var RING = 24, MARKS = 40, GATED = 40;
   var JUDGE_WAIT_MS = 20000;
-  var DEFAULT_LIMITS = { plannerMaxTokens: 8192, patrolMaxTokens: 4096, gateMaxTokens: 1024, timeoutSec: 180, gateTimeoutSec: 15 };
-  var FACTS_SOFT = 20, FACTS_HARD = 30, MADNESS_SOFT = 10, CHERISHED_MAX = 16, GAPS_MAX = 12, NOTES_MAX = 6;
+  var DEFAULT_LIMITS = { plannerMaxTokens: 12288, patrolMaxTokens: 6144, gateMaxTokens: 1024, timeoutSec: 180, gateTimeoutSec: 15 };
+  var FACTS_SOFT = 20, FACTS_HARD = 30, MADNESS_SOFT = 10, CHERISHED_MAX = 16, GAPS_MAX = 12, NOTES_MAX = 6, CAST_MAX = 10;
   var VICTORY = 50;
   var SILENT_LINE = '（静默模式：她本轮不主动现身或来信，以上暗流照常由世界自然推进。）';
   var PHASES = ['masked', 'unmasked', 'submitted', 'defeated'];
@@ -49,7 +49,7 @@
     return { version: 1, phase: 'masked', score: 0, justUnmasked: false, justDefeated: false, justRestarted: false,
       needPlanner: true, planReason: 'init', replanReason: '',
       stats: { totalGames: 0, playerWins: 0, kuromakuWins: 0, maxScore: 0, minScore: 0 },
-      worldMadnessPlan: { theme: '', erosions: [] }, longTermArc: null, activeGame: null, pendingQuote: null,
+      stageAnchors: null, castAndBonds: [], worldMadnessPlan: { theme: '', erosions: [] }, longTermArc: null, activeGame: null, pendingQuote: null,
       declarations: [], factsLedger: [], factsArchive: [], factGaps: [], cherishedThings: [], history: [], submittedMood: '',
       absorbedDirectorMeta: null, turnBrief: '', notes: [], lastLevel: '', gameSeq: 0, declSeq: 0, curtain: '' };
   }
@@ -60,8 +60,8 @@
     s.phase = pick(PHASES, s.phase, 'masked');
     s.score = int(s.score, 0);
     s.stats = Object.assign(initialState().stats, obj(s.stats));
-    s.worldMadnessPlan = { theme: str(obj(s.worldMadnessPlan).theme, 400), erosions: arr(obj(s.worldMadnessPlan).erosions) };
-    ['declarations', 'factsLedger', 'factsArchive', 'factGaps', 'cherishedThings', 'history', 'notes'].forEach(function (k) { s[k] = arr(s[k]); });
+    s.worldMadnessPlan = { theme: str(obj(s.worldMadnessPlan).theme, 600), erosions: arr(obj(s.worldMadnessPlan).erosions) };
+    ['castAndBonds', 'declarations', 'factsLedger', 'factsArchive', 'factGaps', 'cherishedThings', 'history', 'notes'].forEach(function (k) { s[k] = arr(s[k]); });
     return s;
   }
 
@@ -200,7 +200,7 @@
     if (s.phase === 'defeated') {
       /* 投降：只在刚投降之后的那一份简报里收尾（交接 02 情况 D），之后停止一切后台干涉。 */
       s.needPlanner = false;
-      if (s.curtain === 'pending') { s.turnBrief = str(r.turnBrief, 6000); s.curtain = 'shown'; }
+      if (s.curtain === 'pending') { s.turnBrief = str(r.turnBrief, 10000); s.curtain = 'shown'; }
       else { s.turnBrief = ''; s.justDefeated = false; s.curtain = ''; }
       return s;
     }
@@ -209,11 +209,11 @@
     if (replan && s.phase !== 'submitted') {
       s.needPlanner = true;
       s.planReason = tag;
-      s.replanReason = str(reason, 600);
+      s.replanReason = str(reason, 900);
       return s;
     }
     s.needPlanner = false;
-    var brief = str(r.turnBrief, 6000);
+    var brief = str(r.turnBrief, 10000);
     if (s.phase === 'masked') { var g = guard(brief); s.turnBrief = g.ok ? g.text : s.turnBrief; }
     else s.turnBrief = brief;
     return s;
@@ -222,6 +222,8 @@
   function opPlanner(s, op) {
     var r = op.result, guard = modules.kuromakuCopy.guard;
     if (s.phase === 'submitted' || s.phase === 'defeated') { s.needPlanner = false; return s; }
+    if (r.stageAnchors) s.stageAnchors = r.stageAnchors;
+    if (r.castAndBonds && r.castAndBonds.length) s.castAndBonds = r.castAndBonds;
     if (r.worldMadnessPlan) s.worldMadnessPlan = r.worldMadnessPlan;
     if (r.longTermArc) s.longTermArc = r.longTermArc;
     if (r.prunedFacts.length) {
@@ -241,7 +243,7 @@
       }
     } else s.activeGame = null;
     if (op.absorbed) s.absorbedDirectorMeta = op.absorbed;
-    var brief = str(r.turnBrief, 6000);
+    var brief = str(r.turnBrief, 10000);
     if (s.phase === 'masked') { var guarded = guard(brief); if (guarded.ok) s.turnBrief = guarded.text; }
     else if (brief) s.turnBrief = brief;
     s.needPlanner = false; s.planReason = ''; s.replanReason = '';
@@ -286,48 +288,60 @@
     g = obj(g);
     if (!str(g.title) || !str(g.kuromakuWinCondition) || !str(g.playerWinCondition)) return null;
     var h = obj(g.hiddenScheme);
-    return { title: str(g.title, 80), kuromakuWinCondition: str(g.kuromakuWinCondition, 400), playerWinCondition: str(g.playerWinCondition, 400),
-      deadlineOrClock: str(g.deadlineOrClock, 200), publicTaunt: str(g.publicTaunt, 400),
-      hiddenScheme: { blackBoxesUsed: strings(h.blackBoxesUsed, 8), declarationExploits: strings(h.declarationExploits, 8),
-        beats: arr(h.beats).slice(0, 8).map(function (b, i) { b = obj(b); return { beat: int(b.beat, i + 1), name: str(b.name, 60), goal: str(b.goal, 400) }; }),
-        fallbackPivot: str(h.fallbackPivot, 400) } };
+    return { title: str(g.title, 100), kuromakuWinCondition: str(g.kuromakuWinCondition, 600), playerWinCondition: str(g.playerWinCondition, 600),
+      deadlineOrClock: str(g.deadlineOrClock, 300), publicTaunt: str(g.publicTaunt, 600),
+      hiddenScheme: { blackBoxesUsed: strings(h.blackBoxesUsed, 12, 600), declarationExploits: strings(h.declarationExploits, 10, 600),
+        beats: arr(h.beats).slice(0, 8).map(function (b, i) {
+          b = obj(b);
+          return { beat: int(b.beat, i + 1), name: str(b.name, 80), sceneAndPressure: str(b.sceneAndPressure, 1200),
+            emotionalKnife: str(b.emotionalKnife, 900), goal: str(b.goal, 900) };
+        }),
+        fallbackPivot: str(h.fallbackPivot, 1000) } };
   }
 
   function normalizePlanner(raw) {
-    var r = obj(raw), plan = obj(r.worldMadnessPlan), arc = obj(r.longTermArc);
+    var r = obj(raw), plan = obj(r.worldMadnessPlan), arc = obj(r.longTermArc), anchors = obj(r.stageAnchors);
+    var src = strings(anchors.sourceElements, 8, 500), soil = str(anchors.soilNote, 1000);
     return {
-      worldMadnessPlan: r.worldMadnessPlan ? { theme: str(plan.theme, 300), erosions: arr(plan.erosions).slice(0, MADNESS_SOFT + 2).map(function (e, i) {
+      stageAnchors: src.length || soil ? { sourceElements: src, soilNote: soil } : null,
+      castAndBonds: arr(r.castAndBonds).slice(0, CAST_MAX).map(function (c) {
+        c = obj(c);
+        return { name: str(c.name, 80), role: str(c.role, 400), desireAndWeakness: str(c.desireAndWeakness, 500),
+          independentLink: str(c.independentLink, 500), tragedyUse: str(c.tragedyUse, 700) };
+      }).filter(function (c) { return c.name; }),
+      worldMadnessPlan: r.worldMadnessPlan ? { theme: str(plan.theme, 600), erosions: arr(plan.erosions).slice(0, MADNESS_SOFT + 2).map(function (e, i) {
         e = obj(e);
-        return { id: str(e.id, 20) || 'e' + (i + 1), target: str(e.target, 200), baseline: str(e.baseline, 400), distortion: str(e.distortion, 500),
-          stage: pick(['latent', 'creeping', 'overt', 'purged'], e.stage, 'latent'), observableSigns: str(e.observableSigns, 400) };
+        return { id: str(e.id, 20) || 'e' + (i + 1), target: str(e.target, 240), baseline: str(e.baseline, 600), distortion: str(e.distortion, 1000),
+          stage: pick(['latent', 'creeping', 'overt', 'purged'], e.stage, 'latent'), observableSigns: str(e.observableSigns, 600) };
       }).filter(function (e) { return e.target; }) } : null,
-      longTermArc: str(arc.title) || str(arc.strategySummary) ? { title: str(arc.title, 80), targetCherished: str(arc.targetCherished, 200),
-        loveShieldNote: str(arc.loveShieldNote, 400), strategySummary: str(arc.strategySummary, 800) } : null,
+      longTermArc: str(arc.title) || str(arc.strategySummary) ? { title: str(arc.title, 100), targetCherished: str(arc.targetCherished, 300),
+        loveShieldNote: str(arc.loveShieldNote, 600), strategySummary: str(arc.strategySummary, 2600),
+        objectiveClock: strings(arc.objectiveClock, 8, 500) } : null,
       activeGame: r.activeGame ? normalizeGame(r.activeGame) : null,
       prunedFacts: strings(r.prunedFacts, 40, 600),
-      turnBrief: str(r.turnBrief, 6000)
+      turnBrief: str(r.turnBrief, 10000)
     };
   }
 
   function normalizePatrol(raw) {
     var r = obj(raw), t = obj(r.transitions), g = obj(r.gameResolution), e = obj(r.strategyEval);
     return {
-      summary: str(r.summary, 120),
-      newConfirmedFacts: strings(r.newConfirmedFacts, 12, 400),
-      factGapsNoted: strings(r.factGapsNoted, 8, 400),
+      summary: str(r.summary, 200),
+      newConfirmedFacts: strings(r.newConfirmedFacts, 12, 500),
+      factGapsNoted: strings(r.factGapsNoted, 8, 500),
       cherishedUpdates: arr(r.cherishedUpdates).slice(0, 10).map(function (c) {
         c = obj(c);
-        return { name: str(c.name, 60), kind: pick(['person', 'bond', 'place', 'item', 'belief'], c.kind, 'person'), loveShield: c.loveShield === true,
-          status: pick(['intact', 'threatened', 'saved', 'shattered'], c.status, 'intact'), note: str(c.note, 300) };
+        return { name: str(c.name, 80), kind: pick(['person', 'bond', 'place', 'item', 'belief'], c.kind, 'person'), loveShield: c.loveShield === true,
+          status: pick(['intact', 'threatened', 'saved', 'shattered'], c.status, 'intact'), note: str(c.note, 400) };
       }).filter(function (c) { return c.name; }),
-      madnessUpdates: arr(r.madnessUpdates).slice(0, 12).map(function (m) { m = obj(m); return { id: str(m.id, 20), stage: pick(['latent', 'creeping', 'overt', 'purged'], m.stage, ''), note: str(m.note, 300) }; }).filter(function (m) { return m.id; }),
+      madnessUpdates: arr(r.madnessUpdates).slice(0, 12).map(function (m) { m = obj(m); return { id: str(m.id, 20), stage: pick(['latent', 'creeping', 'overt', 'purged'], m.stage, ''), note: str(m.note, 400) }; }).filter(function (m) { return m.id; }),
       transitions: { unmaskTriggered: t.unmaskTriggered === true, triggerSubmitted: t.triggerSubmitted === true, triggerDefeated: t.triggerDefeated === true,
-        triggerRestart: t.triggerRestart === true, reason: str(t.reason, 300) },
-      outcome: pick(['none', 'ongoing', 'player_win', 'kuromaku_win'], g.outcome, 'none'), recordNote: str(g.recordNote, 200),
+        triggerRestart: t.triggerRestart === true, reason: str(t.reason, 400) },
+      outcome: pick(['none', 'ongoing', 'player_win', 'kuromaku_win'], g.outcome, 'none'), recordNote: str(g.recordNote, 240),
       declarationUpdates: arr(r.declarationUpdates).map(function (u) { u = obj(u); return { id: str(u.id, 20), status: str(u.status, 20) }; }).filter(function (u) { return u.id; }),
-      level: pick(['S0', 'S1', 'S2'], e.level, 'S0'), needReplan: e.needReplan === true || e.level === 'S2', replanReason: str(e.replanReason, 600),
+      level: pick(['S0', 'S1', 'S2'], e.level, 'S0'), needReplan: e.needReplan === true || e.level === 'S2', replanReason: str(e.replanReason, 900),
       submittedMood: pick(['merciful', 'playful', 'cruel'], r.submittedMood, ''),
-      turnBrief: str(r.turnBrief, 6000)
+      turnBrief: str(r.turnBrief, 10000)
     };
   }
 
@@ -646,8 +660,8 @@
     }
     function cardInfo() {
       var ctx = kit.context() || {}, c = ctx.characters && ctx.characters[ctx.characterId] || {};
-      return { name: kit.names().char, description: modules.directorCore.clipMiddle(str(c.description || c.data && c.data.description), 2500),
-        scenario: modules.directorCore.clipMiddle(str(c.scenario || c.data && c.data.scenario), 800) };
+      return { name: kit.names().char, description: modules.directorCore.clipMiddle(str(c.description || c.data && c.data.description), 4000),
+        scenario: modules.directorCore.clipMiddle(str(c.scenario || c.data && c.data.scenario), 1500) };
     }
     function historyBrief(s) { return { summary: Object.assign({}, s.stats), recent: s.history.slice(-8) }; }
     function boardForModel(s) {
@@ -659,23 +673,25 @@
       var userFloor = v.previousVisible(floor);
       return Object.assign(boardForModel(s), {
         user: kit.names().user, justUnmasked: s.justUnmasked, justRestarted: s.justRestarted, justDefeated: s.justDefeated,
+        stageAnchors: s.stageAnchors, castAndBonds: s.castAndBonds,
         factsLedger: s.factsLedger, factGaps: s.factGaps, cherishedThings: s.cherishedThings, worldMadnessPlan: s.worldMadnessPlan,
         longTermArc: s.longTermArc, submittedMood: s.submittedMood, previousBrief: s.turnBrief,
-        earlier: storyFloors(v, userFloor >= 0 ? v.previousVisible(userFloor) : -1, 2, 1200),
-        latestTurn: { user: userFloor >= 0 && v.role(userFloor) === 'user' ? modules.directorCore.clipMiddle(v.text(userFloor), 2000) : '',
-          ai: modules.directorCore.clipMiddle(v.text(floor), 6000) }
+        earlier: storyFloors(v, userFloor >= 0 ? v.previousVisible(userFloor) : -1, 3, 1500),
+        latestTurn: { user: userFloor >= 0 && v.role(userFloor) === 'user' ? modules.directorCore.clipMiddle(v.text(userFloor), 2500) : '',
+          ai: modules.directorCore.clipMiddle(v.text(floor), 7000) }
       });
     }
     function plannerInput(s, v, absorbed) {
       return Object.assign(boardForModel(s), {
         user: kit.names().user, reason: s.planReason || 'replan', replanReason: s.replanReason, justUnmasked: s.justUnmasked,
+        stageAnchors: s.stageAnchors, castAndBonds: s.castAndBonds,
         worldMadnessPlan: s.worldMadnessPlan, longTermArc: s.longTermArc,
         factsLedger: s.factsLedger, factGaps: s.factGaps, cherishedThings: s.cherishedThings,
-        absorbedDirectorOutline: absorbed ? absorbed.outline : undefined, card: cardInfo(), recentStory: storyFloors(v, v.lastVisible(), 10, 1500)
+        absorbedDirectorOutline: absorbed ? absorbed.outline : undefined, card: cardInfo(), recentStory: storyFloors(v, v.lastVisible(), 12, 2000)
       });
     }
 
-    /* ---------- 导演：一次性吞噬既有大纲；运行期挂起 ---------- */
+    /* ---------- 导演：一次性吞噬既有大纲；运行期严格互斥 ---------- */
     function director() { try { return deps.director ? deps.director() : null; } catch (_) { return null; } }
     async function absorbOutline(s) {
       if (s.absorbedDirectorMeta) return null;
@@ -689,7 +705,7 @@
     function suspendsDirector() {
       if (!activeHere()) return '';
       var s = effective('normal');
-      return s && s.phase === 'defeated' ? '' : '当前聊天由黑幕行为包接管后台执导';
+      return s && s.phase === 'defeated' ? '' : '当前聊天由黑幕主导，与分卷导演互斥';
     }
 
     /* ---------- 巡检与编局（运行时托管的代码型钩子） ---------- */

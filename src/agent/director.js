@@ -146,6 +146,7 @@
     }
     function setChatEnabled(value) {
       if (!owner().key) throw new Error('先打开一个聊天');
+      if (value === true) assertNotSuspended();
       kit.writeChatValue(CHAT_SWITCH_KEY, value === null || value === undefined ? undefined : { enabled: value === true });
       emit('enabled');
       schedulePatrol();
@@ -1478,6 +1479,7 @@
 
     /* 忽略 <self_check> 软告警，按当前草稿最近一次合法输出直接定稿（硬结构必须全合法，且受任务互斥锁保护）。 */
     async function commitDraftNow() {
+      assertNotSuspended();
       var target = await ensureSession();
       if (!target.key) throw new Error('先打开一个聊天');
       if (volumeActive(target)) throw new Error('这个聊天已经有一卷在执导');
@@ -1512,6 +1514,7 @@
      * 这个聊天没开导演时顺手打开（用户点了激活，意思再明白不过）。
      */
     async function activate(options) {
+      assertNotSuspended();
       var opts = options || {};
       var target = await ensureSession();
       if (!target.key) throw new Error('先打开一个聊天，再让导演开卷');
@@ -1672,12 +1675,16 @@
      * 这一楼没有活就不挂牌、不留运行记录；真开跑时 patrol 再按同一套条件判一次。
      */
     async function patrolScope(manual) {
+      if (suspended()) {
+        if (manual) assertNotSuspended();
+        return null;
+      }
       var target = await ensureSession();
       if (!target.key || !volumeActive(target)) {
         if (manual) throw new Error('这个聊天里没有正在执导的分卷');
         return null;
       }
-      if (!manual && (!isEnabled() || target.active.paused || suspended() || generating() || work || Date.now() < target.retryAfter)) return null;
+      if (!manual && (!isEnabled() || target.active.paused || generating() || work || Date.now() < target.retryAfter)) return null;
       if (work) throw new Error('导演正在' + (WORK_LABEL[work.kind] || '忙') + '，等它做完，或先点「停止」');
       var settings = getSettings();
       var view = chatView();
@@ -1877,6 +1884,7 @@
      * - 完成后立即删除 restructure-draft.json，绝不污染场记。
      */
     async function restructure(options) {
+      assertNotSuspended();
       var opts = options || {};
       var target = await ensureSession();
       if (!target.key || !volumeActive(target)) throw new Error('这个聊天里没有正在执导的分卷');
@@ -2100,6 +2108,7 @@
     }
 
     async function resumeRestructure() {
+      assertNotSuspended();
       var target = await ensureSession();
       if (!target.key || !volumeActive(target)) throw new Error('这个聊天里没有正在执导的分卷');
       if (!target.rsDraft) throw new Error('没有可以继续的重构断点');
@@ -2124,6 +2133,7 @@
     }
 
     async function commitRestructureDraftNow() {
+      assertNotSuspended();
       var target = await ensureSession();
       if (!target.key || !volumeActive(target)) throw new Error('这个聊天里没有正在执导的分卷');
       var rsDraft = target.rsDraft;
@@ -2418,6 +2428,7 @@
 
     /* 「待完结」时用户决定接着往下演：回到执导中，完结的计数清零（之后要重新连着两轮达成条件，才会再提示）。 */
     async function continueVolume() {
+      assertNotSuspended();
       var target = await ensureSession();
       if (!volumeActive(target) || target.active.status !== 'pending_finish') return false;
       var now = currentPick(target);
@@ -2435,6 +2446,7 @@
 
     /* 撤销最近一次归档：活跃卷、大纲、快照都回来，分流时停用的条目重新启用，档案里刚加的那一卷去掉。 */
     async function restoreLastArchive() {
+      assertNotSuspended();
       var target = await ensureSession();
       if (!target.key) throw new Error('先打开一个聊天');
       if (work) throw new Error('导演正在' + (WORK_LABEL[work.kind] || '忙') + '，等它做完再恢复');
@@ -2514,6 +2526,7 @@
 
     /* 接着编（从草稿断点续传）或恢复执导（分卷暂停着）。 */
     async function resume() {
+      assertNotSuspended();
       var target = await ensureSession();
       if (!target.key) throw new Error('先打开一个聊天');
       if (target.draft && !volumeActive(target)) {
@@ -2564,6 +2577,7 @@
      *   分卷有重构断点或执导中                        沿重构断点或新建会话拉起总导演修订后续大纲。
      */
     async function submitFeedback(text) {
+      assertNotSuspended();
       var note = str(text).trim();
       if (!note) throw new Error('先写下你的意见');
       var target = await ensureSession();
@@ -2687,8 +2701,28 @@
     /* ---------- 正文注入 ---------- */
 
     function generating() { return generatingAt > 0 && Date.now() - generatingAt < GENERATING_STALE_MS; }
-    /* 运行期挂起（不落盘）：别的行为包接管了这个聊天的后台执导（黑幕）时返回原因；条件一消失就自然恢复，用户自己的暂停不受影响。 */
+    /* 运行期互斥（不落盘）：黑幕主导当前聊天时，彻底拦截开启、编纲、巡检、重构、插话与简报注入；条件一消失自动解锁。 */
+    var lastSuspended = '';
     function suspended() { try { return deps.suspended ? String(deps.suspended() || '') : ''; } catch (error) { return ''; } }
+    function assertNotSuspended() {
+      var why = suspended();
+      if (why) throw new Error(why + '，无法开启或操作分卷导演（请先切换其他人格或关闭黑幕行为包）');
+    }
+    function syncSuspended() {
+      var why = suspended(), stopped = false;
+      if (why) {
+        clearPatrolTimer();
+        var key = owner().key;
+        if (work && (!key || work.key === key)) { abortWork(work, 'pause'); stopped = true; }
+      }
+      var changed = why !== lastSuspended;
+      lastSuspended = why;
+      if (changed || stopped) {
+        emit('suspended');
+        if (!why) schedulePatrol();
+      }
+      return !!why;
+    }
 
     /* 同步、便宜：每次生成之前正文提示词模块都会问一遍。 */
     function injectable() {
@@ -2976,7 +3010,7 @@
       discardPendingEntry: discardPendingEntry, listVolumeEntries: listVolumeEntries, listTemplates: wb.listTemplates,
       listReadonlyTools: function () { return directorTools().map(function (def) { return { name: def.name, summary: def.summary, effect: 'read' }; }); },
       /* 给正文提示词模块与测试用：此刻该不该注入、这一次生成注入什么。 */
-      injectable: injectable, briefFor: provideBrief, ready: ensureSession,
+      injectable: injectable, briefFor: provideBrief, ready: ensureSession, syncSuspended: syncSuspended,
       onChange: function (listener) {
         listeners.push(listener);
         return function () { listeners = listeners.filter(function (item) { return item !== listener; }); };

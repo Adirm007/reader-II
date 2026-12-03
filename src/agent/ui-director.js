@@ -141,6 +141,8 @@
     function statusHtml(s) {
       var label = STATE_LABEL[s.state] || [s.state, ''];
       var busy = !!s.work;
+      var locked = !!s.suspendedBy;
+      var blocked = busy || locked;
       var title = '';
       if (s.volume) title = volumeTitle(s.volume);
       else if (s.plan) title = s.state === 'planning' ? '总导演正在勘察并编纲' : '这一卷的大纲还没有定稿';
@@ -149,10 +151,13 @@
       else title = '打开一个聊天，就可以让导演开卷';
 
       var html = '<div class="rd-top"><div class="rd-title">' + title + '</div><span class="ra-badge ' + label[1] + '">' + label[0] + '</span>'
+        + (locked ? '<span class="ra-badge is-warn">与黑幕互斥</span>' : '')
         + (s.work ? '<span class="ra-badge is-warn">' + esc(s.work.label) + '中</span>' : '') + '</div>';
+      var chatSelect = s.hasChat ? selectField('chat-switch', '这个聊天', [['follow', '跟随总开关（现在：' + (s.globalEnabled ? '开' : '关') + '）'], ['on', '单独开启'], ['off', '单独关闭']],
+        s.chatSwitch === null ? 'follow' : s.chatSwitch ? 'on' : 'off') : '';
+      if (locked && chatSelect) chatSelect = chatSelect.replace('<select ', '<select disabled ');
       html += '<div class="rd-switches">' + switchField('global', s.globalEnabled, '导演总开关', '所有聊天默认开不开；各聊天可以单独设')
-        + (s.hasChat ? selectField('chat-switch', '这个聊天', [['follow', '跟随总开关（现在：' + (s.globalEnabled ? '开' : '关') + '）'], ['on', '单独开启'], ['off', '单独关闭']],
-          s.chatSwitch === null ? 'follow' : s.chatSwitch ? 'on' : 'off') : '') + '</div>';
+        + chatSelect + '</div>';
 
       if (s.volume) {
         var v = s.volume;
@@ -173,7 +178,7 @@
         else if (!s.slot) html += '<div class="rd-banner"><h4>简报暂时注入不了</h4><p>正文提示词模块还没有就绪（多半是页面还在加载）。编纲与巡检不受影响。</p></div>';
         if (s.forked) html += '<div class="rd-banner"><h4>当前楼层与导演的记录对不上</h4><p>多半是开了分支，或大段删改了聊天。在重新对齐之前不注入简报；下一次巡检会自动对齐，也可以现在点「立即巡检」。</p></div>';
       }
-      if (s.suspendedBy) html += '<div class="rd-banner"><h4>' + esc(s.suspendedBy) + '</h4><p>黑幕人格在这个聊天里运行时，导演不巡检、不注入简报；切回别的人格、关闭黑幕行为包或黑幕投降之后自动恢复。</p></div>';
+      if (locked) html += '<div class="rd-banner is-bad"><h4>' + esc(s.suspendedBy) + '</h4><p>黑幕主导期间与原版分卷导演互斥：本聊天无法开启或驱动导演（编纲、巡检、重构、插话与简报注入已全部锁定）。切换为其他人格、在 Skill 页关闭「黑幕」行为包、或达成 50 胜点令黑幕投降后自动解锁。</p></div>';
       if (s.lastError) {
         html += '<div class="rd-banner is-bad"><h4>' + (s.pausedBy === 'failures' ? '连续失败，已自动暂停' : '上一次没有成功') + '</h4><p>' + esc(s.lastError) + '</p>'
           + (s.pausedBy === 'failures' ? '<p>先到「设置 → 导演模型」检查连接，再点「恢复」。</p>' : '') + '</div>';
@@ -197,8 +202,8 @@
             + (rs.toolCalls ? '（已查 ' + esc(rs.toolCalls) + ' 项资料）' : '') + '</h4><p>'
             + esc(RS_NOTE[rs.state] || '') + (rs.error ? '<br>' + esc(rs.error) : '') + '</p>' + draftProgressHtml(rs, '继续重构')
             + '<div class="rd-acts">'
-            + button('dir-rs-resume', '继续重构', 'is-main is-small', busy)
-            + (rs.canForceCommit ? button('dir-rs-force', '按当前重构稿落盘', 'is-small', busy) : '')
+            + button('dir-rs-resume', '继续重构', 'is-main is-small', blocked)
+            + (rs.canForceCommit ? button('dir-rs-force', '按当前重构稿落盘', 'is-small', blocked) : '')
             + button('dir-rs-discard', '放弃重构断点', 'is-ghost is-small', busy)
             + '</div></div>';
         }
@@ -207,24 +212,24 @@
         html += '<div class="rd-banner"><h4>' + (finishing && s.state !== 'pending_finish' ? '完结这一卷？' : '这一卷已经走到落幕') + '</h4>'
           + '<p>完结之后：沉淀一份卷档案与跨卷钩子留给下一卷，清掉这一卷的运行状态与简报。归档前的样子会留一份，可以一键恢复。</p>'
           + keepListHtml()
-          + '<div class="rd-acts">' + button('dir-finish', '确认完结并归档', 'is-main', busy) + button('dir-finish-cancel', s.state === 'pending_finish' ? '接着往下演' : '先不完结', '', busy) + '</div></div>';
+          + '<div class="rd-acts">' + button('dir-finish', '确认完结并归档', 'is-main', busy) + button('dir-finish-cancel', s.state === 'pending_finish' ? '接着往下演' : '先不完结', '', s.state === 'pending_finish' ? blocked : busy) + '</div></div>';
       }
 
       var acts = [];
       if (busy && s.work.here) acts.push(button('dir-stop', s.work.kind === 'plan' ? '暂停编纲' : '停止' + esc(s.work.label), 'is-bad'));
       if (s.state === 'idle') {
-        acts.push(button('dir-activate', '开卷：勘察并编纲', 'is-main', busy));
-        if (s.canRestoreArchive) acts.push(button('dir-restore', '恢复上一卷', '', busy, ' title="把最近一次归档（或放弃）的那一卷恢复成执导中"'));
+        acts.push(button('dir-activate', '开卷：勘察并编纲', 'is-main', blocked));
+        if (s.canRestoreArchive) acts.push(button('dir-restore', '恢复上一卷', '', blocked, ' title="把最近一次归档（或放弃）的那一卷恢复成执导中"'));
       } else if (s.state === 'draft') {
-        acts.push(button('dir-resume', '继续编纲', 'is-main', busy));
-        if (s.plan && s.plan.canForceCommit) acts.push(button('dir-draft-force', '忽略自检按当前稿定稿', '', busy, ' title="按草稿工作台（或最近一次交付）里的当前一稿定稿：大纲、索引与简报结构完整，跳过自检告警；结构硬伤仍会拦下"'));
+        acts.push(button('dir-resume', '继续编纲', 'is-main', blocked));
+        if (s.plan && s.plan.canForceCommit) acts.push(button('dir-draft-force', '忽略自检按当前稿定稿', '', blocked, ' title="按草稿工作台（或最近一次交付）里的当前一稿定稿：大纲、索引与简报结构完整，跳过自检告警；结构硬伤仍会拦下"'));
         acts.push(button('dir-draft-discard', '放弃草稿', 'is-ghost', busy));
       } else if (s.volume) {
-        if (s.paused) acts.push(button('dir-resume', '恢复执导', 'is-main', busy));
+        if (s.paused) acts.push(button('dir-resume', '恢复执导', 'is-main', blocked));
         else acts.push(button('dir-pause', '暂停', '', false));
-        acts.push(button('dir-patrol', '立即巡检', '', busy));
-        acts.push(button('dir-restructure', '重构大纲', '', busy, ' title="让总导演按既成事实重写后续；想附意见就先写在下面的输入框里"'));
-        if (s.canUndoRestructure) acts.push(button('dir-undo', '撤回重构', '', busy));
+        acts.push(button('dir-patrol', '立即巡检', '', blocked));
+        acts.push(button('dir-restructure', '重构大纲', '', blocked, ' title="让总导演按既成事实重写后续；想附意见就先写在下面的输入框里"'));
+        if (s.canUndoRestructure) acts.push(button('dir-undo', '撤回重构', '', blocked));
         if (s.state !== 'pending_finish' && !finishing) acts.push(button('dir-finish-ask', '完结本卷', '', busy));
         acts.push(button('dir-volume-discard', '放弃本卷', 'is-ghost', busy));
       }
@@ -354,7 +359,7 @@
     function updateSayBox(s) {
       var box = $('#rd-flow-say');
       if (!box) return;
-      var key = sayKey(s);
+      var key = s.suspendedBy ? '' : sayKey(s);
       if (!key) {
         box.hidden = true;
         return;
