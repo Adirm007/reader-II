@@ -26,7 +26,8 @@
   var BRIDGE_KEY = '__ReaderIIKuromaku';
   var SLOT_KEY = 'kuromaku';
   var RING = 24, MARKS = 40, GATED = 40;
-  var GATE_MS = 6000, JUDGE_WAIT_MS = 20000, TASK_TIMEOUT_MS = 180000;
+  var JUDGE_WAIT_MS = 20000;
+  var DEFAULT_LIMITS = { plannerMaxTokens: 8192, patrolMaxTokens: 4096, gateMaxTokens: 1024, timeoutSec: 180, gateTimeoutSec: 15 };
   var FACTS_SOFT = 20, FACTS_HARD = 30, MADNESS_SOFT = 10, CHERISHED_MAX = 16, GAPS_MAX = 12, NOTES_MAX = 6;
   var VICTORY = 50;
   var SILENT_LINE = '（静默模式：她本轮不主动现身或来信，以上暗流照常由世界自然推进。）';
@@ -38,6 +39,7 @@
   function arr(value) { return Array.isArray(value) ? value : []; }
   function str(value, limit) { var s = value == null ? '' : String(value).trim(); return limit && s.length > limit ? s.slice(0, limit) : s; }
   function int(value, fallback) { var n = Math.trunc(Number(value)); return Number.isFinite(n) ? n : fallback; }
+  function clamp(value, min, max, fallback) { var n = Math.trunc(Number(value)); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback; }
   function strings(value, limit, each) { return arr(value).map(function (item) { return str(item, each || 400); }).filter(Boolean).slice(0, limit || 20); }
   function pick(list, value, fallback) { return list.indexOf(value) >= 0 ? value : fallback; }
 
@@ -47,13 +49,14 @@
     return { version: 1, phase: 'masked', score: 0, justUnmasked: false, justDefeated: false, justRestarted: false,
       needPlanner: true, planReason: 'init', replanReason: '',
       stats: { totalGames: 0, playerWins: 0, kuromakuWins: 0, maxScore: 0, minScore: 0 },
-      literaryMotif: null, worldMadnessPlan: { theme: '', erosions: [] }, longTermArc: null, activeGame: null, pendingQuote: null,
+      worldMadnessPlan: { theme: '', erosions: [] }, longTermArc: null, activeGame: null, pendingQuote: null,
       declarations: [], factsLedger: [], factsArchive: [], factGaps: [], cherishedThings: [], history: [], submittedMood: '',
       absorbedDirectorMeta: null, turnBrief: '', notes: [], lastLevel: '', gameSeq: 0, declSeq: 0, curtain: '' };
   }
 
   function normalizeState(raw) {
     var base = initialState(), s = Object.assign(base, clone(obj(raw)));
+    delete s.literaryMotif;
     s.phase = pick(PHASES, s.phase, 'masked');
     s.score = int(s.score, 0);
     s.stats = Object.assign(initialState().stats, obj(s.stats));
@@ -219,7 +222,6 @@
   function opPlanner(s, op) {
     var r = op.result, guard = modules.kuromakuCopy.guard;
     if (s.phase === 'submitted' || s.phase === 'defeated') { s.needPlanner = false; return s; }
-    if (r.literaryMotif) s.literaryMotif = r.literaryMotif;
     if (r.worldMadnessPlan) s.worldMadnessPlan = r.worldMadnessPlan;
     if (r.longTermArc) s.longTermArc = r.longTermArc;
     if (r.prunedFacts.length) {
@@ -287,14 +289,13 @@
     return { title: str(g.title, 80), kuromakuWinCondition: str(g.kuromakuWinCondition, 400), playerWinCondition: str(g.playerWinCondition, 400),
       deadlineOrClock: str(g.deadlineOrClock, 200), publicTaunt: str(g.publicTaunt, 400),
       hiddenScheme: { blackBoxesUsed: strings(h.blackBoxesUsed, 8), declarationExploits: strings(h.declarationExploits, 8),
-        beats: arr(h.beats).slice(0, 8).map(function (b, i) { b = obj(b); return { beat: int(b.beat, i + 1), name: str(b.name, 60), goal: str(b.goal, 400), fairClue: str(b.fairClue, 400) }; }),
+        beats: arr(h.beats).slice(0, 8).map(function (b, i) { b = obj(b); return { beat: int(b.beat, i + 1), name: str(b.name, 60), goal: str(b.goal, 400) }; }),
         fallbackPivot: str(h.fallbackPivot, 400) } };
   }
 
   function normalizePlanner(raw) {
-    var r = obj(raw), plan = obj(r.worldMadnessPlan), arc = obj(r.longTermArc), motif = obj(r.literaryMotif);
+    var r = obj(raw), plan = obj(r.worldMadnessPlan), arc = obj(r.longTermArc);
     return {
-      literaryMotif: str(motif.reference) ? { reference: str(motif.reference, 120), echo: str(motif.echo, 300) } : null,
       worldMadnessPlan: r.worldMadnessPlan ? { theme: str(plan.theme, 300), erosions: arr(plan.erosions).slice(0, MADNESS_SOFT + 2).map(function (e, i) {
         e = obj(e);
         return { id: str(e.id, 20) || 'e' + (i + 1), target: str(e.target, 200), baseline: str(e.baseline, 400), distortion: str(e.distortion, 500),
@@ -573,7 +574,19 @@
       });
     }
 
-    /* ---------- 模型 ---------- */
+    /* ---------- 模型与可调限额 ---------- */
+    function limits() {
+      var rt = null;
+      try { rt = deps.runtime && typeof deps.runtime.status === 'function' ? deps.runtime.status(NAME) : null; } catch (_) { rt = null; }
+      var raw = Object.assign({}, getSettings(), rt && modules.isObject(rt.settings) ? rt.settings : {});
+      return {
+        plannerMaxTokens: clamp(raw.plannerMaxTokens, 1024, 65536, DEFAULT_LIMITS.plannerMaxTokens),
+        patrolMaxTokens: clamp(raw.patrolMaxTokens, 512, 65536, DEFAULT_LIMITS.patrolMaxTokens),
+        gateMaxTokens: clamp(raw.gateMaxTokens, 128, 32768, DEFAULT_LIMITS.gateMaxTokens),
+        timeoutMs: clamp(raw.timeoutSec, 15, 900, DEFAULT_LIMITS.timeoutSec) * 1000,
+        gateTimeoutMs: clamp(raw.gateTimeoutSec, 3, 300, DEFAULT_LIMITS.gateTimeoutSec) * 1000
+      };
+    }
     function prompt(name) {
       var item = deps.runtime && deps.runtime.get ? deps.runtime.get(NAME) : null;
       var file = item && item.files && item.files['prompts/' + name + '.md'];
@@ -582,10 +595,13 @@
     }
     async function ask(role, name, input, opts) {
       opts = opts || {};
+      var cfg = limits();
+      var maxTokens = opts.maxTokens || (role === 'planner' ? cfg.plannerMaxTokens : role === 'gate' ? cfg.gateMaxTokens : cfg.patrolMaxTokens);
+      var timeoutMs = opts.timeoutMs || (role === 'gate' ? cfg.gateTimeoutMs : cfg.timeoutMs);
       var messages = [{ role: 'system', content: prompt(name) }, { role: 'user', content: JSON.stringify(input, null, 1) }];
       var problem = '';
       for (var attempt = 0; attempt < (opts.retries == null ? 2 : opts.retries + 1); attempt++) {
-        var raw = await llm.chatTask({ kind: 'skill/' + NAME + '/' + role, messages: messages, maxTokens: opts.maxTokens || 4096, timeoutMs: opts.timeoutMs || 120000,
+        var raw = await llm.chatTask({ kind: 'skill/' + NAME + '/' + role, messages: messages, maxTokens: maxTokens, timeoutMs: timeoutMs,
           retries: 0, signal: opts.signal, generationId: 'reader-kuromaku-' + name });
         try { return parseJson(raw); } catch (error) {
           problem = error.message;
@@ -644,7 +660,7 @@
       return Object.assign(boardForModel(s), {
         user: kit.names().user, justUnmasked: s.justUnmasked, justRestarted: s.justRestarted, justDefeated: s.justDefeated,
         factsLedger: s.factsLedger, factGaps: s.factGaps, cherishedThings: s.cherishedThings, worldMadnessPlan: s.worldMadnessPlan,
-        longTermArc: s.longTermArc, literaryMotif: s.literaryMotif, submittedMood: s.submittedMood, previousBrief: s.turnBrief,
+        longTermArc: s.longTermArc, submittedMood: s.submittedMood, previousBrief: s.turnBrief,
         earlier: storyFloors(v, userFloor >= 0 ? v.previousVisible(userFloor) : -1, 2, 1200),
         latestTurn: { user: userFloor >= 0 && v.role(userFloor) === 'user' ? modules.directorCore.clipMiddle(v.text(userFloor), 2000) : '',
           ai: modules.directorCore.clipMiddle(v.text(floor), 6000) }
@@ -653,7 +669,7 @@
     function plannerInput(s, v, absorbed) {
       return Object.assign(boardForModel(s), {
         user: kit.names().user, reason: s.planReason || 'replan', replanReason: s.replanReason, justUnmasked: s.justUnmasked,
-        literaryMotif: s.literaryMotif, worldMadnessPlan: s.worldMadnessPlan, longTermArc: s.longTermArc,
+        worldMadnessPlan: s.worldMadnessPlan, longTermArc: s.longTermArc,
         factsLedger: s.factsLedger, factGaps: s.factGaps, cherishedThings: s.cherishedThings,
         absorbedDirectorOutline: absorbed ? absorbed.outline : undefined, card: cardInfo(), recentStory: storyFloors(v, v.lastVisible(), 10, 1500)
       });
@@ -708,7 +724,7 @@
             /* 首次激活：先编局（可吞噬一次导演大纲），锚在当前最后一个 AI 楼，那一楼就算巡检过了。 */
             card = card || job(top.phase, '黑幕 · 编局');
             var absorbed = await absorbOutline(top);
-            var planned = normalizePlanner(await ask('planner', 'planner', plannerInput(top, v, absorbed), { signal: signal, maxTokens: 6000 }));
+            var planned = normalizePlanner(await ask('planner', 'planner', plannerInput(top, v, absorbed), { signal: signal }));
             check();
             await commit(tail, 0, 'planner', { kind: 'planner', result: planned, reason: 'init', floor: tail, absorbed: absorbed ? absorbed.meta : null, at: Date.now() }, tail >= 0 ? turns.anchorOf(v, tail) : null);
             did.push('planner');
@@ -718,7 +734,7 @@
             var expect = turns.anchorOf(v, tail), prior = normalizeState(latest(s.data, v, tail - 1).state);
             card = card || job(prior.phase, '黑幕 · 巡检');
             if (card) card.update({ stage: '巡检第 ' + tail + ' 楼' });
-            var result = normalizePatrol(await ask('patrol', 'patrol', patrolInput(prior, v, tail), { signal: signal, maxTokens: 4096 }));
+            var result = normalizePatrol(await ask('patrol', 'patrol', patrolInput(prior, v, tail), { signal: signal }));
             check();
             var entry = await commit(tail, 0, 'patrol', { kind: 'patrol', result: result, floor: tail, at: Date.now() }, expect);
             did.push(entry ? 'patrol' : 'stale');
@@ -730,7 +746,7 @@
             card = card || job(now.phase, '黑幕 · 编局');
             if (card) card.update({ stage: '编局' });
             var absorb2 = now.planReason === 'init' ? await absorbOutline(now) : null;
-            var plan = normalizePlanner(await ask('planner', 'planner', plannerInput(now, v, absorb2), { signal: signal, maxTokens: 6000 }));
+            var plan = normalizePlanner(await ask('planner', 'planner', plannerInput(now, v, absorb2), { signal: signal }));
             check();
             var rank = (head.rank || 0) === 1 ? 2 : head.rank || 0;
             var committed = await commit(head.floor, rank, 'planner', { kind: 'planner', result: plan, reason: now.planReason === 'replan' && now.activeGame ? 'replan' : now.planReason || 'replan',
@@ -769,7 +785,7 @@
         user: kit.names().user, currentScore: state.score, userConfirmedPrice: opts.userConfirmedPrice === true,
         maxBudget: Number.isFinite(opts.maxBudget) ? opts.maxBudget : opts.maxBudget === Infinity ? '不设上限' : null, declarationProposal: proposal,
         factsLedger: state.factsLedger, cherishedThings: state.cherishedThings, recentStory: storyFloors(v, v.lastVisible(), 4, 1500)
-      }), { signal: signal, maxTokens: 2048, timeoutMs: 90000 });
+      }), { signal: signal });
       return settleJudge(raw, state.score, opts);
     }
     async function gateFloor(floor, source) {
@@ -781,18 +797,18 @@
       var state = normalizeState(latest(s.data, v, floor).state), text = v.text(floor);
       if (!prefilter(state, text)) return null;
       if (!route('gate').usable) return null;
-      var controller = new AbortController(), result;
+      var cfg = limits(), controller = new AbortController(), result;
       try {
         result = normalizeGate(await withTimeout(ask('gate', 'instant_gate', { phase: state.phase, currentScore: state.score, hasPendingQuote: !!state.pendingQuote,
           pendingQuote: state.pendingQuote ? { cost: state.pendingQuote.cost, exactText: state.pendingQuote.exactText } : null, userInput: text },
-          { signal: controller.signal, maxTokens: 400, timeoutMs: GATE_MS, retries: 0 }), GATE_MS, controller));
+          { signal: controller.signal, maxTokens: cfg.gateMaxTokens, timeoutMs: cfg.gateTimeoutMs, retries: 0 }), cfg.gateTimeoutMs, controller));
       } catch (error) { if (error && error.name !== 'TimeoutError') warn('门控', error); return null; }
       await remember(v, floor, result.intent);
       if (result.confidence !== 'high' || result.intent === 'none') return null;
       var expect = turns.anchorOf(v, floor);
       return act(result, state, floor, 0, source || 'gate', expect, true);
     }
-    /* 把一次判定落成 op（门控、面板、助手共用）。wait 为真时宣言裁决最多等 JUDGE_WAIT_MS，超时就在后台裁完再落盘。 */
+    /* 把一次判定落成 op（门控、面板、助手共用）。wait 为真时宣言裁决最多等门控超时与 JUDGE_WAIT_MS 的较大值，超时就在后台裁完再落盘。 */
     async function act(intent, state, floor, rank, source, expect, wait) {
       var kind = { unmask: 'unmask', submit: 'submit', victory_claim: 'victory', restart: 'restart', confirm_quote: 'quote_confirm', cancel_quote: 'quote_cancel' }[intent.intent];
       if (kind === 'unmask' && state.phase !== 'masked') return null;
@@ -810,7 +826,8 @@
         return commit(floor, rank, source, { kind: 'declare', judge: j, floor: floor, at: Date.now() }, expect).then(function (entry) { return entry ? { kind: 'declare', judge: publicJudge(j) } : null; });
       });
       if (!wait) return verdict;
-      try { return await withTimeout(verdict, JUDGE_WAIT_MS); }
+      var waitCfg = limits();
+      try { return await withTimeout(verdict, Math.min(waitCfg.timeoutMs, Math.max(waitCfg.gateTimeoutMs, JUDGE_WAIT_MS))); }
       catch (error) { verdict.catch(function (e) { warn('宣言裁决', e); }); return null; }
     }
     function publicJudge(j) {
@@ -904,9 +921,9 @@
       var s = await ensureBase(), v = view(), state = normalizeState(latest(s.data, v, v.lastVisible()).state);
       if (state.phase === 'masked' && prefilter(state, payload.input) && route('gate').usable) {
         try {
-          var controller = new AbortController();
+          var cfg = limits(), controller = new AbortController();
           var verdict = normalizeGate(await withTimeout(ask('gate', 'instant_gate', { phase: 'masked', currentScore: state.score, hasPendingQuote: false, userInput: payload.input },
-            { signal: controller.signal, maxTokens: 400, timeoutMs: GATE_MS, retries: 0 }), GATE_MS, controller));
+            { signal: controller.signal, maxTokens: cfg.gateMaxTokens, timeoutMs: cfg.gateTimeoutMs, retries: 0 }), cfg.gateTimeoutMs, controller));
           if (verdict.intent === 'unmask' && verdict.confidence === 'high') await actions.unmask('assistant');
         } catch (error) { if (error && error.name !== 'TimeoutError') warn('助手门控', error); }
       }
@@ -968,8 +985,15 @@
       var manifest = {
         schema: 'reader-ii-skill/1', name: NAME, title: '黑幕', version: modules.READER_AGENT_VERSION || '1', description: description, scope: 'chat',
         defaults: { enabled: true }, assistantKnowledge: false, anchors: 'keep',
+        settings: [
+          { key: 'plannerMaxTokens', type: 'number', label: '编局最大输出（tokens）', default: DEFAULT_LIMITS.plannerMaxTokens, min: 1024, max: 65536 },
+          { key: 'patrolMaxTokens', type: 'number', label: '巡检与裁决最大输出（tokens）', default: DEFAULT_LIMITS.patrolMaxTokens, min: 512, max: 65536 },
+          { key: 'gateMaxTokens', type: 'number', label: '当轮门控最大输出（tokens）', default: DEFAULT_LIMITS.gateMaxTokens, min: 128, max: 32768 },
+          { key: 'timeoutSec', type: 'number', label: '后台请求超时（秒）', default: DEFAULT_LIMITS.timeoutSec, min: 15, max: 900, hint: '用于编局、每轮巡检与宣言审题裁决' },
+          { key: 'gateTimeoutSec', type: 'number', label: '当轮门控超时（秒）', default: DEFAULT_LIMITS.gateTimeoutSec, min: 3, max: 300, hint: '发言当轮命中关键词时的快速意图判定上限，超时自动放行不阻塞出文' }
+        ],
         models: { planner: { follow: 'director' }, patrol: { follow: 'director_judge' }, gate: { follow: 'patrol' } },
-        hooks: [{ id: 'patrol', label: '巡检与编局', on: 'after_reply', mode: 'background', per: 'round', debounceMs: 1500, concurrency: 'queue', failLimit: 3, timeoutMs: TASK_TIMEOUT_MS,
+        hooks: [{ id: 'patrol', label: '巡检与编局', on: 'after_reply', mode: 'background', per: 'round', debounceMs: 1500, concurrency: 'queue', failLimit: 3,
             rearm: REARM, hold: ['GENERATION_STARTED'], steps: [] },
           { id: 'gate', label: '当轮门控', on: 'user_message', mode: 'blocking', steps: [] }],
         actions: [{ id: 'panel', label: '面板显隐', steps: [] }, { id: 'patrol', label: '立即巡检', steps: [] }, { id: 'replan', label: '重新编局', steps: [] }]
@@ -1084,5 +1108,5 @@
 
   modules.createKuromaku = createKuromaku;
   modules.kuromakuCore = { applyOp: applyOp, initialState: initialState, normalizeState: normalizeState, settleJudge: settleJudge, normalizePatrol: normalizePatrol,
-    normalizePlanner: normalizePlanner, normalizeGate: normalizeGate, prefilter: prefilter, parseJson: parseJson, NAME: NAME, VICTORY: VICTORY };
+    normalizePlanner: normalizePlanner, normalizeGate: normalizeGate, prefilter: prefilter, parseJson: parseJson, NAME: NAME, VICTORY: VICTORY, DEFAULT_LIMITS: DEFAULT_LIMITS };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

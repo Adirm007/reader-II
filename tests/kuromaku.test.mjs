@@ -8,7 +8,7 @@ import { kuromakuModule } from '../build.mjs';
 
 const read = (file) => fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const plain = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
-const FILES = ['src/reader-env.js', 'src/agent/kernel.js', 'src/agent/turns.js', 'src/agent/director-core.js', 'src/agent/skill-copy.js', 'reader-kuromaku-text', 'src/kuromaku-copy.js', 'src/agent/kuromaku.js'];
+const FILES = ['src/reader-env.js', 'src/agent/kernel.js', 'src/agent/turns.js', 'src/agent/director-core.js', 'src/agent/skill-expr.js', 'src/agent/skill-schema.js', 'src/agent/skill-copy.js', 'reader-kuromaku-text', 'src/kuromaku-copy.js', 'src/agent/kuromaku.js'];
 
 function load() {
   const ctx = vm.createContext({ console, setTimeout, clearTimeout, AbortController });
@@ -18,21 +18,23 @@ function load() {
 const { M: SHARED } = load();
 const copy = SHARED.kuromakuCopy, core = SHARED.kuromakuCore;
 
-const MASKED_BRIEF = '【世界暗流与局势简报】\n【当前承接与暗涌氛围】港口的雾比往常更早地漫上石阶，鱼市的叫卖声里夹着一种说不清的迟疑，像是每个人都在等一声迟迟不来的钟响。\n【本轮暗线推进与NPC动向】灯塔看守连续三夜没有点灯，他把一封没有署名的信塞进了渡口的木箱。\n【可察觉的线索与交互留白】码头告示栏上的潮汐表被人改过一处，墨迹还没有干透。\n【本轮硬红线】艾琳已经确认的事实不可改写。';
+const MASKED_BRIEF = '【世界暗流与局势简报】\n【当前承接与暗涌氛围】港口的雾比往常更早地漫上石阶，鱼市的叫卖声里夹着一种说不清的迟疑，像是每个人都在等一声迟迟不来的钟响。\n【本轮暗线推进与NPC动向】灯塔看守连续三夜没有点灯，他把一封没有署名的信塞进了渡口的木箱。\n【戏剧张力与本轮落点】艾琳正准备在今夜出海寻人，渡口风浪与暗礁逼近，将去留的反应留给林。\n【本轮硬红线】艾琳已经确认的事实不可改写。';
 const BOARD_BRIEF = '【黑幕棋盘简报】\n【棋盘明面（公开信息 · 可自然体现在正文、来信与茶席中）】当前胜点 0 / 50。\n【棋盘暗流（仅作后台局势驱动 · 严禁角色提前嘴碎自爆未揭晓诡计）】钟楼的齿轮被换成了更脆的铜。';
-const GAME = { title: '钟楼的第十三响', kuromakuWinCondition: '第三夜钟声响起前莫师傅坠楼', playerWinCondition: '第三夜之前查出齿轮被换', deadlineOrClock: '第三夜钟声',
-  publicTaunt: '俄耳甫斯回头之前，总以为自己还来得及。', hiddenScheme: { blackBoxesUsed: ['钟楼夹层'], declarationExploits: [], beats: [{ beat: 1, name: '换齿', goal: '换掉齿轮', fairClue: '铜屑' }], fallbackPivot: '改走渡口' } };
-const planner = (extra = {}) => ({ thought: '暗面思考', literaryMotif: { reference: '俄耳甫斯回望', echo: '回头即失去' }, worldMadnessPlan: { theme: '潮水记得一切', erosions: [{ id: 'e1', target: '灯塔', baseline: '照常点灯', distortion: '灯油里掺了海水', stage: 'latent', observableSigns: '灯光发绿' }] },
-  longTermArc: { title: '雾港', targetCherished: '艾琳', loveShieldNote: '', strategySummary: '慢慢收紧' }, activeGame: null, prunedFacts: [], turnBrief: MASKED_BRIEF, ...extra });
+const GAME = { title: '钟楼的第十三响', kuromakuWinCondition: '第三夜钟声响起前莫师傅坠楼', playerWinCondition: '第三夜之前阻止钟楼崩塌', deadlineOrClock: '第三夜钟声',
+  publicTaunt: '钟摆已经在你的头顶数到第十二下了。', hiddenScheme: { blackBoxesUsed: ['钟楼夹层'], declarationExploits: [], beats: [{ beat: 1, name: '换齿', goal: '换掉承重齿轮并锁死暗门' }], fallbackPivot: '引爆渡口火油' } };
+const planner = (extra = {}) => ({ thought: '暗面思考', worldMadnessPlan: { theme: '潮水记得一切', erosions: [{ id: 'e1', target: '灯塔', baseline: '照常点灯', distortion: '灯油里掺了海水', stage: 'latent', observableSigns: '灯光发暗偏绿' }] },
+  longTermArc: { title: '雾港残钟', targetCherished: '艾琳', loveShieldNote: '', strategySummary: '蓄势后收紧绞索' }, activeGame: null, prunedFacts: [], turnBrief: MASKED_BRIEF, ...extra });
 const patrol = (extra = {}) => ({ summary: '一轮', newConfirmedFacts: [], factGapsNoted: [], cherishedUpdates: [], madnessUpdates: [],
   transitions: { unmaskTriggered: false, triggerSubmitted: false, triggerDefeated: false, triggerRestart: false, reason: '' },
   gameResolution: { outcome: 'ongoing', deltaScore: 0, recordNote: '' }, declarationUpdates: [], strategyEval: { level: 'S0', needReplan: false, replanReason: '', patchNote: '' },
   submittedMood: '', turnBrief: MASKED_BRIEF, ...extra });
 
 /* 假酒馆：一张卡、一个聊天、内存里的工作区；模型回复按提示词名（planner / patrol / declaration_judge / instant_gate）排队给。 */
-function world({ chat = [{ is_user: false, mes: '开场白：欢迎来到雾港。', name: '角色' }], vars = { dream_persona: 'kuromaku' }, replies = {}, director } = {}) {
+function world({ chat = [{ is_user: false, mes: '开场白：欢迎来到雾港。', name: '角色' }], vars = { dream_persona: 'kuromaku' }, replies = {}, director, skillSettings = {} } = {}) {
   const { ctx, M } = load();
   const handlers = {}, store = new Map(), calls = [], queues = {};
+  let registeredPkg = null;
+  const runtimeCfg = { ...skillSettings };
   for (const [name, list] of Object.entries(replies)) queues[name] = [].concat(list);
   const tavern = { getCurrentChatId: () => 'chat-1', characterId: 0, characters: [{ avatar: 'card.png', name: '角色', description: '雾港的故事' }], name1: '林', name2: '角色',
     chat, mainApi: 'openai', onlineStatus: 'Valid', extensionSettings: {}, saveSettingsDebounced() {} };
@@ -41,22 +43,31 @@ function world({ chat = [{ is_user: false, mes: '开场白：欢迎来到雾港�
   const llm = {
     async chatTask(req) {
       const name = String(req.generationId).replace('reader-kuromaku-', '');
-      calls.push({ name, kind: req.kind, input: JSON.parse(req.messages[1].content), system: req.messages[0].content });
+      calls.push({ name, kind: req.kind, maxTokens: req.maxTokens, timeoutMs: req.timeoutMs, input: JSON.parse(req.messages[1].content), system: req.messages[0].content });
       const next = (queues[name] || []).shift();
       if (next === undefined) throw new Error('没有准备 ' + name + ' 的回复');
-      const value = typeof next === 'function' ? await next(JSON.parse(req.messages[1].content)) : next;
+      const value = typeof next === 'function' ? await next(JSON.parse(req.messages[1].content), req) : next;
       return typeof value === 'string' ? value : JSON.stringify(value);
     },
     getTaskConnection: (kind) => ({ selected: /\/planner$/.test(kind) ? 'director' : /\/patrol$/.test(kind) ? 'director_judge' : /\/gate$/.test(kind) ? 'skill/kuromaku-game/patrol' : kind === 'director_judge' ? 'director' : 'agent' }),
     getAgentConnection: () => ({ selected: 'tavern', presets: [], dedicated: null }), getConnectionPreset: () => null, registerSkillModels() {}
   };
   const registry = { tools: new Map(), hooks: {}, registerTool(def) { this.tools.set(def.name, def); }, unregisterTool(n) { this.tools.delete(n); }, on(ev, fn) { (this.hooks[ev] ||= []).push(fn); return () => {}; } };
-  const deps = { vfs: { readText: async (p) => (store.has(p) ? store.get(p) : null), write: async (p, t) => { store.set(p, t); } }, registry,
+  const runtime = {
+    control: () => ({ handle() {}, arm() {}, hold() {}, resume() {}, slot() {}, release() {} }),
+    register(pkg) { registeredPkg = pkg; return () => {}; },
+    get: () => registeredPkg,
+    getSettings: () => ({ paused: false }),
+    status: () => ({ enabled: true, paused: false, settings: { ...runtimeCfg } })
+  };
+  const deps = { vfs: { readText: async (p) => (store.has(p) ? store.get(p) : null), write: async (p, t) => { store.set(p, t); } }, registry, runtime,
     core: () => ({ isEnabled: () => true, isCoexisting: () => false }), director: () => director || null,
     onHost: (name, fn) => { (handlers[name] ||= []).push(fn); return { stop() {} }; } };
   const api = M.createKuromaku({ host: ctx, console }, kit, llm, deps);
   return {
-    M, ctx, api, vars, chat, calls, store, registry, queue: (name, ...items) => { (queues[name] ||= []).push(...items); },
+    M, ctx, api, vars, chat, calls, store, registry, pkg: () => registeredPkg,
+    setSkillSettings: (patch) => Object.assign(runtimeCfg, patch),
+    queue: (name, ...items) => { (queues[name] ||= []).push(...items); },
     emit: async (name, ...args) => { for (const fn of handlers[name] || []) await fn(...args); },
     send: async function (text) { chat.push({ is_user: true, mes: text, name: '林' }); await this.emit('MESSAGE_SENT', chat.length - 1); },
     reply: (text) => { chat.push({ is_user: false, mes: text, name: '角色' }); },
@@ -99,10 +110,14 @@ test('文案：助手四张人设卡、公开棋盘块（面具期为空）、�
     declarations: [{ exactText: '这杯茶未被做手脚', cost: 1, status: 'active', scopeSummary: '一杯茶' }], history: [{ title: '旧账', outcome: 'kuromaku_win', note: '晚了一步' }] });
   for (const token of ['[当前棋盘公开状态（仅公开面）]', '当前阶段：对弈进行中', '当前胜点：-2 / 50', '《钟楼的第十三响》', '待确认的宣言报价：无', '「这杯茶未被做手脚」（已付 1 胜点', '《旧账》黑幕胜（晚了一步）']) assert.ok(board.includes(token), token);
   assert.ok(!board.includes('钟楼夹层') && !board.includes('hiddenScheme'));
-  const dirty = MASKED_BRIEF.replace('墨迹还没有干透。', '墨迹还没有干透。这一切都是黑幕的安排。');
+  const dirty = MASKED_BRIEF.replace('木箱。', '木箱。这一切都是黑幕的安排。');
   const g = copy.guard(dirty);
-  assert.ok(g.ok && !g.text.includes('黑幕') && g.text.includes('墨迹还没有干透。') && plain(g.hit).includes('黑幕'));
+  assert.ok(g.ok && !g.text.includes('黑幕') && g.text.includes('木箱。') && plain(g.hit).includes('黑幕'));
   assert.equal(copy.guard('【棋盘明面】胜点 3。').ok, false, '剥完不成文就不用');
+  /* Skill 提示词不绑典故母题、不塞具体典故模板、不喂放水破绽，也不加保护主角战力的导演禁令 */
+  const allPrompts = Object.values(copy.prompts()).join('\n');
+  assert.ok(!/literaryMotif|fairClue|俄耳甫斯|忒修斯|麦克白|威尼斯商人|可察觉的线索|无故削弱封印|刚好强半阶/.test(allPrompts));
+  assert.ok(copy.prompts().planner.includes('全力将杀') && copy.prompts().planner.includes('你需要它就有'));
 });
 
 /* ---------- 纯 op ---------- */
@@ -274,4 +289,40 @@ test('面板 / 助手动作：报价确认、胜点不足报错、屈服后重�
   const tool = w.registry.tools.get('kuromaku_move');
   const out = JSON.parse(await tool.run({ action: 'restart' }));
   assert.equal(out.ok, true); assert.equal(out.board.phase, 'unmasked'); assert.equal(out.board.score, 0);
+});
+
+test('配置：manifest.settings 通过 schema 校验；自定义最大输出 token 与超时秒数透传到编局、巡检、裁决与门控', async () => {
+  const w = world({
+    skillSettings: { plannerMaxTokens: 16384, patrolMaxTokens: 6144, gateMaxTokens: 2048, timeoutSec: 360, gateTimeoutSec: 25 },
+    replies: { planner: [planner(), planner({ activeGame: GAME, turnBrief: BOARD_BRIEF })] }
+  });
+  const checked = SHARED.skillSchema.validate(w.pkg().manifest, 'kuromaku-game');
+  assert.equal(checked.ok, true, JSON.stringify(checked.errors));
+  assert.deepEqual(plain(w.pkg().manifest.settings.map((s) => s.key)), ['plannerMaxTokens', 'patrolMaxTokens', 'gateMaxTokens', 'timeoutSec', 'gateTimeoutSec']);
+  await w.api.ensure();
+  await w.patrol();
+  assert.equal(w.calls[0].name, 'planner');
+  assert.equal(w.calls[0].maxTokens, 16384);
+  assert.equal(w.calls[0].timeoutMs, 360000);
+  assert.equal('literaryMotif' in w.calls[0].input, false);
+
+  w.queue('instant_gate', { intent: 'unmask', confidence: 'high' });
+  await w.send('夜梦，别装了，你就是幕后黑手。');
+  assert.equal(w.calls[1].name, 'instant_gate');
+  assert.equal(w.calls[1].maxTokens, 2048);
+  assert.equal(w.calls[1].timeoutMs, 25000);
+
+  w.reply('她轻轻合上书页。');
+  w.queue('patrol', patrol({ turnBrief: BOARD_BRIEF }));
+  await w.patrol();
+  const patrolCall = w.calls.find((c) => c.name === 'patrol');
+  assert.equal(patrolCall.maxTokens, 6144);
+  assert.equal(patrolCall.timeoutMs, 360000);
+  assert.equal('literaryMotif' in patrolCall.input, false);
+
+  w.queue('declaration_judge', { decision: 'approved', cost: 1, exactText: '门外此刻无人', scopeSummary: '门外', loopholeNotes: '窗外不算', kuromakuReply: '好呀。' });
+  await w.api.declare('门外此刻无人', null, 'panel');
+  const judgeCall = w.calls.find((c) => c.name === 'declaration_judge');
+  assert.equal(judgeCall.maxTokens, 6144);
+  assert.equal(judgeCall.timeoutMs, 360000);
 });
