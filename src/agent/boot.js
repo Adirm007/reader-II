@@ -80,7 +80,9 @@
       };
     }
 
-    modules.installBuiltinProviders(vfs, env, kit, { store: store, probe: probe, describeEnv: describeEnv, memory: memory });
+    var builtins = modules.installBuiltinProviders(vfs, env, kit, { store: store, probe: probe, describeEnv: describeEnv, memory: memory }) || {};
+    /* 黑幕的后台数据（ws:/skills-data/kuromaku-game/）对助手与别的包遮蔽；引擎与运行时替它记账时走这个私有存取口。 */
+    var kuromakuFiles = builtins.privateFiles ? builtins.privateFiles('skills-data/kuromaku-game', 'kuromaku-game') : null;
     modules.installCoreTools(registry, { vfs: vfs, env: env, kit: kit });
     web = modules.installWebTools(registry, vfs, env, kit, { net: net, secrets: secrets });
     modules.installDeviceTools(registry, vfs, env, kit, { companion: companion });
@@ -155,7 +157,7 @@
       try { var all = runtime.getSettings().settings, row = all && all[name]; return !!row && row.statusFloat === false; } catch (error) { return false; }
     }
     var runtime = modules.createSkillRuntime({ env: env, kit: kit, llm: llm, vfs: vfs, agent: agent, registry: registry, journal: journal,
-      jobs: jobs, prompt: promptRuntime, open: function (name) { if (ui) ui.open('skills', name); } });
+      jobs: jobs, prompt: promptRuntime, open: function (name) { if (ui) ui.open('skills', name); }, privateFiles: kuromakuFiles });
     try {
       director = modules.createDirector(env, kit, llm, {
         vfs: vfs, registry: registry, skills: skills, connectors: connectors, permissions: agent.permissions, journal: journal, jobs: jobs, agent: agent,
@@ -168,17 +170,25 @@
     if (director) runtime.register(modules.directorSkillPackage(director, jobs));
     /* 新单人格黑幕：内置行为包 kuromaku-game + 给原版读者世界书的只读桥（globalThis.__ReaderIIKuromaku）。 */
     try {
+      /*
+       * files：私有存取口（剧本、快照、编局断点都在这里）；vfs 只用来写世界书（新角色建档，经权限与改动记录）。
+       * director().planningKit() 给剧本编局借总导演的只读工具、勘察材料与工具轮数设置；建档策略与条目模板也跟导演同一个设置。
+       */
       kuromaku = modules.createKuromaku(env, kit, llm, {
-        vfs: vfs, jobs: jobs, runtime: runtime, registry: registry, core: resolveCore, onHost: runtime.onHost,
+        vfs: vfs, files: kuromakuFiles, jobs: jobs, runtime: runtime, registry: registry, core: resolveCore, onHost: runtime.onHost,
+        permissions: agent.permissions, journal: journal,
         director: function () { return director; },
         open: function (name, options) { if (ui) ui.open('skills', name, options); }
       });
       agent.setKuromaku(kuromaku);
       if (director && typeof director.syncSuspended === 'function') {
         kuromaku.onChange(function () { director.syncSuspended(); });
-        runtime.on(function (ev) { if (ev === 'settings' || ev === 'refresh') director.syncSuspended(); });
+        /* 黑幕包的启停、暂停与运行时设置变了（运行时这时发不带 event 字段的 change）：导演跟着改互斥状态。各包广播的事件也会顺带发 change，那些与互斥无关。 */
+        runtime.on('change', function (info) { if (!info || !info.event) director.syncSuspended(); });
       }
     } catch (error) { env.console.warn('[ReaderII] 黑幕启动失败', error); }
+    /* 防剧透确认框：导演页那四处、Skill 页「数据」卡与黑幕的「查看后台剧本」共用一个；解锁只对当前聊天、这次页面会话有效。 */
+    var spoiler = modules.createSpoilerGate ? modules.createSpoilerGate(env, kit, { theme: modules.readerTheme }) : null;
     var removeSkillEntries = modules.installSkillEntries(runtime, registry, env, kit, {
       /* skill_status 附上前端此刻收到的数据（ReaderPack.state），助手写自定义前端时照着它来。 */
       frontend: function (name) { return packDock ? packDock.view(name) : null; }
@@ -190,7 +200,7 @@
       core: resolveCore,
       /* 下面才定义的 lobby：助手窗口的「服务台」返回按钮与设置页「这张卡」的开关要用。 */
       lobby: function () { return lobby; },
-      director: director, jobs: jobs, skills: runtime, knowledge: skills,
+      director: director, jobs: jobs, skills: runtime, knowledge: skills, spoiler: spoiler,
       kuromaku: function () { return kuromaku; },
       packUi: function () { return packDock; },
       float: function () { return jobFloat; }
@@ -215,7 +225,7 @@
     try {
       packDock = modules.createPackDock(env, kit, { runtime: runtime, vfs: vfs, jobs: jobs, open: function (name) { if (ui) ui.open('skills', name); } });
     } catch (error) { env.console.warn('[ReaderII] 行为包前端启动失败', error); }
-    try { if (kuromaku && packDock) kuromakuPanel = modules.createKuromakuPanel(env, kit, kuromaku, packDock); } catch (error) { env.console.warn('[ReaderII] 黑幕面板启动失败', error); }
+    try { if (kuromaku && packDock) kuromakuPanel = modules.createKuromakuPanel(env, kit, kuromaku, packDock, { spoiler: spoiler }); } catch (error) { env.console.warn('[ReaderII] 黑幕面板启动失败', error); }
 
     connectors.refresh();
     try { memory.install(); } catch (error) { env.console.warn('[ReaderII] 记忆系统启动失败', error); }
@@ -281,6 +291,7 @@
       dispose: function () {
         try { if (jobFloat) jobFloat.dispose(); } catch (error) { /* ignore */ }
         try { if (kuromakuPanel) kuromakuPanel.dispose(); } catch (error) { /* ignore */ }
+        try { if (spoiler) spoiler.dispose(); } catch (error) { /* ignore */ }
         try { if (packDock) packDock.dispose(); } catch (error) { /* ignore */ }
         try { if (kuromaku) kuromaku.dispose(); } catch (error) { /* ignore */ }
         try { if (director) director.dispose(); } catch (error) { /* ignore */ }

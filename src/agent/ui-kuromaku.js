@@ -34,6 +34,7 @@
     var at = w.at ? '（' + clockText(w.at) + '）' : '';
     if (w.state === 'running') return w.stage + ' · 已用 ' + elapsedText(Date.now() - (w.since || Date.now())) + (w.more ? '（另有 ' + w.more + ' 项在跑）' : '');
     if (w.state === 'paused') return '后台已因连续失败暂停' + (w.reason ? '：' + w.reason : '') + at;
+    if (w.state === 'stopped') return '后台已停下（点重试接着来）' + at;
     if (w.state === 'failed') return '上次失败：' + w.reason + at;
     return w.last ? '空闲 · 上次：' + w.last + at : '空闲';
   }
@@ -219,8 +220,10 @@
 
   /* ---------- 面板 ---------- */
 
-  function createKuromakuPanel(env, kit, engine, dock) {
+  /* options: { spoiler }（防剧透确认框，与导演页、Skill 页共用）。 */
+  function createKuromakuPanel(env, kit, engine, dock, options) {
     var copy = modules.kuromakuCopy;
+    var gate = options && options.spoiler || null;
     var busy = '', feedback = null, form = false, confirm = '', disposed = false;
     if (!engine || !dock || typeof dock.register !== 'function' || !copy) return { render: function () {}, dispose: function () {} };
 
@@ -275,7 +278,7 @@
     function sealsHtml(list) {
       var live = (list || []).filter(function (d) { return d.status === 'active'; });
       if (!live.length) return '';
-      return '<div class="rk-seals"><h5 class="rk-h">不可更改的宣言</h5>' + live.map(function (d) {
+      return '<div class="rk-seals"><h5 class="rk-h">不可更改的宣言 · 本局有效</h5>' + live.map(function (d) {
         return '<div class="rk-seal"><p>「' + esc(d.exactText) + '」</p><small>已付 ' + esc(d.cost) + ' 胜点' + (d.scopeSummary ? ' · 保护范围：' + esc(d.scopeSummary) : '') + '</small></div>';
       }).join('') + '</div>';
     }
@@ -306,6 +309,11 @@
         + '<button type="button" class="rp-btn" data-k="confirm-no">取消</button></div></div>';
     }
     function victoryText(score) { return '确定以当前 ' + score + ' 胜点立下胜利宣言吗？'; }
+    /* 「查看后台剧本」：摘面具之后才放在面板上（面具期的面板不变；面具期要看就去 Skill 页）。点了先过防剧透确认框，再打开 Skill 页的「数据」卡。 */
+    function backstageHtml() {
+      if (!gate || typeof engine.openBackstage !== 'function') return '';
+      return '<div class="rp-acts rk-backstage"><button type="button" class="rp-btn" data-k="backstage">查看后台剧本</button></div>';
+    }
 
     function body() {
       var v = pub(), p = copy.panel(v.phase), note = idle(), locked = !!note || !!busy;
@@ -322,15 +330,21 @@
           + (confirm === 'victory' ? confirmHtml(victoryText(v.score)) : '')
           + '<div class="rp-acts"><button type="button" class="rp-btn" data-k="declare"' + (locked || form ? ' disabled' : '') + '>' + esc(p.declare) + '</button>'
           + '<button type="button" class="rp-btn is-main" data-k="victory"' + (v.victoryReady && !locked ? '' : ' disabled') + '>' + esc(p.victory) + '</button></div>'
-          + historyHtml(v, false);
+          + historyHtml(v, false) + backstageHtml();
       }
       return head + '<section class="rk-state" data-phase="' + esc(v.phase) + '">' + stateArt(v.phase) + '<h5>' + esc(p.status) + '</h5><p class="rk-line">' + esc(p.line) + '</p></section>'
-        + sealsHtml(v.declarations) + historyHtml(v, v.phase === 'defeated');
+        + sealsHtml(v.declarations) + historyHtml(v, v.phase === 'defeated') + backstageHtml();
     }
 
     function click(k, _el, ctx) {
       var panel = ctx && ctx.panel;
       if (k === 'work-retry') { try { if (typeof engine.retry === 'function') engine.retry(); } catch (_) { /* 引擎自己记日志 */ } refresh(); return; }
+      if (k === 'backstage') {
+        if (!gate) return;
+        gate.ask({ title: '查看后台剧本', note: '后台剧本写着这一卷接下来要发生的事：人物的结局、暗处的布局、对你下一步的预判。看过之后，故事里的意外就没有了。' })
+          .then(function (yes) { if (yes) engine.openBackstage(); });
+        return;
+      }
       if (k === 'unmask') { confirm = 'unmask'; refresh(); return; }
       if (k === 'victory') { confirm = 'victory'; refresh(); return; }
       if (k === 'confirm-no') { confirm = ''; refresh(); return; }

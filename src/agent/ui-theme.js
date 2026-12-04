@@ -27,6 +27,8 @@
   var FLOAT_ID = 'reader-agent-float';
   /* 行为包的悬浮球与面板（ui-packs.js）：整屏透明层，同样不带遮罩。 */
   var DOCK_ID = 'reader-pack-dock';
+  /* 防剧透确认框（ui-spoiler.js）：自己的 <dialog>，记号 {G}。 */
+  var SPOILER_ID = 'reader-ii-spoiler';
 
   var FONT = '"PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif';
   var KAI = '"LXGW WenKai","Kaiti SC","STKaiti","KaiTi",' + FONT;
@@ -113,7 +115,7 @@
 
   /*
    * 记号（展开见 expand）：{R} 两个界面的根，{A} 助手窗口，{P} 语义适配面板，{C} {S} {I} 三套主题下的根，
-   * {F} 状态浮窗的根（{FS} {FI} 是它在盛夏、水墨主题下；咖啡馆是默认）。
+   * {F} 状态浮窗的根（{FS} {FI} 是它在盛夏、水墨主题下；咖啡馆是默认），{D} 行为包悬浮球与面板，{G} 防剧透确认框。
    * 根用 :is(#a,#b) 写，优先级按 id 算，压得过酒馆的全局规则，也不必到处写 !important。
    */
   var RULES = [
@@ -124,6 +126,27 @@
     /* <dialog> 没打开时必须保持 display:none，所以只在 [open] 时才排版。 */
     '{A}{z-index:2147483647}',
     '{A}[open]{display:flex}',
+    /*
+     * 防剧透确认框（ui-spoiler.js）：独立的 <dialog>，showModal() 进顶层，盖在助手窗口与页面上的面板之上。
+     * 主题变量与助手窗口同一套，只要一张纸面卡片、一行确认句、一个输入框和两枚按钮。
+     */
+    '{G}{' + VARS.cafe.join(';') + ';--rt-font:' + FONT + ';box-sizing:border-box;position:fixed;inset:0;margin:0;padding:16px;border:0;width:100%;height:100%;max-width:none;max-height:none;align-items:center;justify-content:center;background:var(--rt-veil);color:var(--rt-ink);font:15px/1.65 var(--rt-font);letter-spacing:normal;text-align:left;text-shadow:none;color-scheme:light;z-index:2147483647}',
+    '{G}[data-theme="summer"]{' + VARS.summer.join(';') + '}',
+    '{G}[data-theme="ink"]{' + VARS.ink.join(';') + '}',
+    '{G}[open]{display:flex}',
+    '{G}::backdrop{background:transparent}',
+    '{G} *,{G} *::before,{G} *::after{box-sizing:border-box;text-shadow:none}',
+    '{G} .rs-card{width:min(440px,100%);max-height:100%;overflow:auto;padding:20px 22px;border:1px solid var(--rt-line2);border-radius:var(--rt-rb);background:var(--rt-paper);color:var(--rt-ink);box-shadow:0 24px 60px rgba(0,0,0,.45)}',
+    '{G} h3{margin:0 0 8px;padding:0;border:0;background:none;color:var(--rt-ink);font:700 18px/1.4 var(--rt-title)}',
+    '{G} p{margin:0 0 10px;color:var(--rt-ink2);font-size:14px;line-height:1.65}',
+    '{G} .rs-phrase{padding:8px 12px;border-left:3px solid var(--rt-mark);background:var(--rt-sunk);color:var(--rt-ink);font-weight:700;-webkit-user-select:all;user-select:all}',
+    '{G} .rs-input{display:block;width:100%;margin:4px 0 14px;padding:8px 10px;border:1px solid var(--rt-line2);border-radius:var(--rt-r);background:var(--rt-field);color:var(--rt-ink);font:inherit;font-size:15px;outline:none;box-shadow:none}',
+    '{G} .rs-input:focus{border-color:var(--rt-focus);box-shadow:0 0 0 3px var(--rt-ring)}',
+    '{G} .rs-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}',
+    '{G} .rs-btn{appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;min-height:36px;margin:0;padding:6px 18px;border:1px solid var(--rt-btn-edge);border-radius:var(--rt-r);background:var(--rt-btn);color:var(--rt-btn-ink);font:inherit;font-size:14px;line-height:1.25;cursor:pointer;-webkit-tap-highlight-color:transparent}',
+    '{G} .rs-btn.is-main{background:var(--rt-main);border-color:var(--rt-main-edge);color:var(--rt-main-ink);font-weight:700}',
+    '{G} .rs-btn:disabled{opacity:.45;cursor:not-allowed}',
+    '{G} .rs-btn:focus-visible{outline:2px solid var(--rt-focus);outline-offset:2px}',
     '{A}::backdrop{background:transparent}',
     /* 面板不是 <dialog>，靠 z-index：要盖过读者自己的悬浮信封（2147483646）。 */
     '{P}{z-index:2147483647;display:flex}',
@@ -539,6 +562,12 @@
     '{A} .rd-track li[data-on="done"]>i{background:var(--rt-ok);color:#fff}',
     '{A} .rd-track li[data-on="now"]{border-color:var(--rt-mark);background:var(--rt-card);color:var(--rt-ink);font-weight:700}',
     '{A} .rd-track li[data-on="now"]>i{background:var(--rt-mark);color:#fff}',
+    /* 没解锁时当前这一幕与后面几幕只剩序号：不留一截空的标题位。 */
+    '{A} .rd-track li>span:empty{display:none}',
+    '{A} .rd-track li:has(>span:empty){padding-right:4px}',
+    /* 防剧透：会剧透的那几块解锁前只剩一行说明与「查看（会剧透）」。 */
+    '{R} .rd-locked{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:6px 0;padding:10px 12px;border:1px dashed var(--rt-line2);border-radius:var(--rt-r);background:var(--rt-sunk)}',
+    '{R} .rd-locked>p{flex:1 1 220px;margin:0;color:var(--rt-ink2);font-size:13px}',
     '{A} .rd-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}',
     '{A} .rd-progress{margin:10px 0 0;padding:9px 12px;border-radius:var(--rt-r);background:var(--rt-sunk);font-size:13px;line-height:1.7;overflow-wrap:anywhere}',
     '{A} .rd-progress b{margin-right:6px}',
@@ -931,9 +960,10 @@
   function expand(css) {
     var both = ':is(#' + AGENT_ID + ',#' + PANEL_ID + ')';
     var themed = { C: 'cafe', S: 'summer', I: 'ink' };
-    return css.replace(/\{(FS|FI|[RAPCSIFD])\}/g, function (all, key) {
+    return css.replace(/\{(FS|FI|[RAPCSIFDG])\}/g, function (all, key) {
       if (key === 'R') return both;
       if (key === 'A') return '#' + AGENT_ID;
+      if (key === 'G') return '#' + SPOILER_ID;
       if (key === 'P') return '#' + PANEL_ID;
       if (key === 'F') return '#' + FLOAT_ID;
       if (key === 'D') return '#' + DOCK_ID;
@@ -1000,5 +1030,5 @@
   }
 
   modules.READER_THEMES = THEMES;
-  modules.readerTheme = { name: themeName, ensure: ensure, remove: remove, icon: icon, css: CSS, AGENT_ID: AGENT_ID, PANEL_ID: PANEL_ID, FLOAT_ID: FLOAT_ID, DOCK_ID: DOCK_ID };
+  modules.readerTheme = { name: themeName, ensure: ensure, remove: remove, icon: icon, css: CSS, AGENT_ID: AGENT_ID, PANEL_ID: PANEL_ID, FLOAT_ID: FLOAT_ID, DOCK_ID: DOCK_ID, SPOILER_ID: SPOILER_ID };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

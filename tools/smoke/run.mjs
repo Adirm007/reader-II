@@ -163,7 +163,10 @@ async function runPage(cdp, url, shots, browserContextId) {
           blocked.push(resourceType + ' ' + request.url);
           await cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId);
         }
-      } catch (error) { errors.push('拦截请求失败：' + error.message); }
+      } catch (error) {
+        /* 页面在我们答复之前已经取消了这个请求（换卡、换聊天时重画掉的图片等）：请求已经不在了，不算页面的错。 */
+        if (!/Invalid InterceptionId/i.test(error.message)) errors.push('拦截请求失败：' + error.message);
+      }
     }
   };
   cdp.listeners.add(onEvent);

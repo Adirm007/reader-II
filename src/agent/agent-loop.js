@@ -909,6 +909,13 @@
 
   var textOnly = new Map();
 
+  /* 工作台一个版本里各槽位的正文（槽位 → 字符串）。 */
+  function slotFiles(ws) {
+    var out = {}, files = ws && ws.files ? ws.files : {};
+    Object.keys(files).forEach(function (name) { out[name] = str(files[name]); });
+    return out;
+  }
+
   /* Skill 的私有工作台：包声明的几个槽位，只活在这次会话与它的断点里；工具说明全走占位登记。 */
   function slotWorkspace(slots, stored) {
     var names = (slots || []).map(function (s) { return str(typeof s === 'string' ? s : s.name || s.key || s.file); }).filter(Boolean);
@@ -973,6 +980,10 @@
   /*
    * Skill 的 agent 步骤：同一个 runAgentLoop。给模型看的字只用 skill-copy.js 里登记的 prompt.agent.* 占位（程序数据以 JSON 附在后面），
    * 任务牌上不写说明文字（事件只进运行记录）。断点里多存工作台与半稿。
+   * 三个可选项（不传时与原来一样）：
+   *   check(files)                draft_check 的报告由调用方给（files 是槽位 → 正文），模型写稿途中就看得到交付质检的结果；
+   *   parseDelivery(text, files)  交付解析时一并拿到工作台各槽位；
+   *   maxRevisions                交付解析不过关时在同一会话打回的次数，默认 1。
    */
   async function runSkillAgent(o) {
     var cp = o.checkpoint || {}, kind = o.kind, model = o.llm;
@@ -981,6 +992,12 @@
     var fallback = !!(textOnly.get(key) || (cp.protocolKey === key && (cp.protocolFallback || cp.fallback)));
     var mode = want !== 'text' && support.native && !fallback ? 'native' : 'text';
     var space = slotWorkspace(o.workspace, cp.workspace);
+    if (typeof o.check === 'function') {
+      space.check = function (ws) {
+        var report = o.check(slotFiles(ws));
+        return { text: typeof report === 'string' ? report : JSON.stringify(report) };
+      };
+    }
     var held = typeof cp.partial === 'string' ? (cp.partial ? { text: cp.partial, reason: '', at: 0 } : null) : cp.partial || null;
     var signal = o.signal, system = o.messages[0], history = Array.isArray(cp.messages) ? cp.messages : o.messages.slice(1);
     var tools = (o.tools || []).concat(space.tools);
@@ -1056,7 +1073,8 @@
         noDelivery: function (r) { return '工具轮数已用完 ' + r; }
       },
       log: o.log || null,
-      deliver: o.parseDelivery ? function (text) { return o.parseDelivery(text); } : null, maxRevisions: 1,
+      deliver: o.parseDelivery ? function (text) { return o.parseDelivery(text, space.files()); } : null,
+      maxRevisions: o.maxRevisions == null ? 1 : Math.max(0, Math.trunc(Number(o.maxRevisions) || 0)),
       onRequest: o.onRequest, onReply: o.onReply
     });
     return Object.assign(out, { workspace: space.files(), partial: held, fallback: out.protocolFallback,

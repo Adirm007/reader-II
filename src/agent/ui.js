@@ -1130,9 +1130,9 @@
     /* ---------- 导演页（内容在 ui-director.js；这里只留插槽与分发） ---------- */
     var director = deps && (typeof deps.director === 'function' ? deps.director() : deps.director) || null;
     var directorUi = director && typeof modules.createDirectorUi === 'function'
-      ? modules.createDirectorUi(env, kit, director, deps.jobs || null, { $: $, esc: esc, icon: icon, card: card }) : null;
+      ? modules.createDirectorUi(env, kit, director, deps.jobs || null, { $: $, esc: esc, icon: icon, card: card, spoiler: deps.spoiler || null }) : null;
     var skillsUi = deps && deps.skills && modules.createSkillsUi ? modules.createSkillsUi(env, deps.skills, deps.jobs, {
-      $: $, esc: esc, icon: icon, card: card, models: modelUi, director: directorUi, chatKey: kit.chatKey, knowledge: deps.knowledge || null,
+      $: $, esc: esc, icon: icon, card: card, models: modelUi, director: directorUi, chatKey: kit.chatKey, knowledge: deps.knowledge || null, spoiler: deps.spoiler || null,
       kuromaku: function () { return deps.kuromaku ? deps.kuromaku() : null; },
       packUi: function () { return deps.packUi ? deps.packUi() : null; },
       download: download, pickFile: pickFile, syncFloat: syncFloat, toast: toast,

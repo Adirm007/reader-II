@@ -59,7 +59,7 @@ export const AGENT_MODULES = [
   'src/agent/skill-copy.js', 'src/agent/skill-expr.js', 'src/agent/skill-schema.js',
   'src/agent/skill-packages.js', 'src/agent/skill-events.js', 'src/agent/skill-scheduler.js', 'src/agent/skill-steps.js', 'src/agent/skill-runtime.js', 'src/agent/skill-entries.js',
   'src/agent/ui-theme.js', 'src/agent/ui-net.js', 'src/agent/ui-connectors.js', 'src/agent/ui-models.js', 'src/agent/ui-guide.js',
-  'src/agent/ui-float.js', 'src/agent/ui-controls.js', 'src/agent/ui-director.js', 'src/agent/ui-skills.js', 'src/agent/ui.js',
+  'src/agent/ui-float.js', 'src/agent/ui-controls.js', 'src/agent/ui-spoiler.js', 'src/agent/ui-director.js', 'src/agent/ui-skills.js', 'src/agent/ui.js',
   'src/agent/ui-packs.js', 'src/agent/kuromaku.js', 'src/agent/ui-kuromaku.js', 'src/agent/boot.js',
 ];
 export const EXT_MODULES = [...CORE_MODULES, ...AGENT_MODULES];

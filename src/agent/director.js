@@ -190,6 +190,7 @@
         return {
           id: str(item.id).slice(0, 60) || randomId('pe'), name: str(item.name).slice(0, 60), kind: item.kind === 'temp_event' ? 'temp_event' : 'npc',
           brief: str(item.brief).slice(0, 400), keywords: (Array.isArray(item.keywords) ? item.keywords : []).map(str).slice(0, 8),
+          template: item.kind === 'temp_event' ? null : core.templateRef(item.template),
           status: item.status === 'failed' ? 'failed' : 'pending', error: str(item.error).slice(0, 300)
         };
       }).filter(function (item) { return item.name; });
@@ -1151,7 +1152,7 @@
       var taken = {};
       (known || []).forEach(function (item) { taken[item.name] = true; });
       return (index && index.newCharacters || []).filter(function (item) { return !taken[item.name]; }).map(function (item) {
-        return { id: randomId('pe'), name: item.name, kind: item.kind, brief: item.brief, keywords: item.keywords, status: 'pending', error: '' };
+        return { id: randomId('pe'), name: item.name, kind: item.kind, brief: item.brief, keywords: item.keywords, template: item.template || null, status: 'pending', error: '' };
       });
     }
 
@@ -1574,6 +1575,7 @@
         });
         assertCurrent(target);
         entry.job.update({ stage: item.name + '：写入「' + draft.book + '」', step: 2 });
+        if (draft.reference) entry.job.log('照世界书里「' + draft.reference + '」的写法建档（条目设置照搬它的）');
         if (draft.leaks) entry.job.log('条目里有 ' + draft.leaks + ' 处与后台实情重合，已拿掉');
         var result = await wb.writeEntry({ book: draft.book, entry: draft.entry, confirmed: opts.auto !== true });
         target.active.pendingEntries = target.active.pendingEntries.filter(function (other) { return other.id !== id; });
@@ -3009,6 +3011,19 @@
       confirmPendingEntry: function (id) { return confirmPendingEntry(id, { auto: false }); },
       discardPendingEntry: discardPendingEntry, listVolumeEntries: listVolumeEntries, listTemplates: wb.listTemplates,
       listReadonlyTools: function () { return directorTools().map(function (def) { return { name: def.name, summary: def.summary, effect: 'read' }; }); },
+      /*
+       * 给黑幕的剧本编局借用的现成部件（只是把已有的函数交出去，导演自己的提示词与流程不变）：
+       *   tools()                  总导演的只读 ls / read / grep 白名单工具；
+       *   materials(budget, signal) 总导演的勘察材料（不取导演自己的已完结卷）；
+       *   toolConfig()             工具轮数、工具结果上限、工具协议，取主助手的「设置 → 工具调用」。
+       */
+      planningKit: function () {
+        return {
+          tools: directorTools,
+          materials: function (budget, signal) { return gatherMaterials(null, budget, signal, null); },
+          toolConfig: agentToolConfig
+        };
+      },
       /* 给正文提示词模块与测试用：此刻该不该注入、这一次生成注入什么。 */
       injectable: injectable, briefFor: provideBrief, ready: ensureSession, syncSuspended: syncSuspended,
       onChange: function (listener) {
@@ -3020,4 +3035,6 @@
   }
 
   modules.createDirector = createDirector;
+  /* 自动质检打回的次数上限：黑幕的剧本编局与新角色建档沿用同一个数。 */
+  modules.DIRECTOR_MAX_REVISIONS = MAX_SELF_REVISIONS;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

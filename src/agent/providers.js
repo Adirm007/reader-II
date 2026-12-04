@@ -744,13 +744,23 @@
       }
     });
 
-    /* ---------- ws:/（她的工作区） ---------- */
+    /*
+     * ---------- ws:/（她的工作区） ----------
+     * 私有目录（PRIVATE_DIRS）：内置行为包自己的后台数据。经 ws:/ 挂载时一律当作不存在——列不出、读不到、写不进、删不了，grep 也就搜不到；
+     * 只有它的引擎（以及运行时替它记的运行记录）经 privateFiles() 给出的存取口直接读写同一份 files 存储。
+     */
+    var PRIVATE_DIRS = ['skills-data/kuromaku-game'];
+    function privateKey(key) {
+      var k = String(key || '');
+      return PRIVATE_DIRS.some(function (dir) { return k === dir || k.indexOf(dir + '/') === 0; });
+    }
     vfs.mount({
       id: 'ws', title: '你的工作区（草稿、计划、工作流、自写插件；不随聊天变化，更新扩展也不会动）', hint: '任何权限档位下都可以读写',
       scope: function () { return 'workspace'; },
       list: async function (segs, options) {
+        if (privateKey(segs.join('/'))) return page([], options);
         var prefix = segs.length ? segs.join('/') + '/' : '';
-        var keys = ((await store.keys('files', prefix)) || []).map(String).filter(function (key) { return key.indexOf(prefix) === 0; });
+        var keys = ((await store.keys('files', prefix)) || []).map(String).filter(function (key) { return key.indexOf(prefix) === 0 && !privateKey(key); });
         var seen = {}, items = [];
         keys.sort().forEach(function (key) {
           var rest = key.slice(prefix.length), slash = rest.indexOf('/');
@@ -762,16 +772,65 @@
         return page(items, options);
       },
       read: async function (segs) {
-        if (!segs.length) return null;
+        if (!segs.length || privateKey(segs.join('/'))) return null;
         var record = await store.get('files', segs.join('/'));
         return record ? String(record.text) : null;
       },
       write: async function (segs, text) {
         if (!segs.length) throw new Error('要给文件起个名字，例如 ws:/notes/想法.md');
+        if (privateKey(segs.join('/'))) throw new Error('这个位置不能写入，换一个路径');
         await store.put('files', segs.join('/'), { text: text, at: Date.now() });
       },
-      remove: async function (segs) { await store.del('files', segs.join('/')); }
+      remove: async function (segs) {
+        if (privateKey(segs.join('/'))) throw new Error('没有这个文件');
+        await store.del('files', segs.join('/'));
+      }
     });
+
+    /*
+     * 私有目录的存取口：dir 是 PRIVATE_DIRS 里的一项。路径照样写成 ws:/<dir>/…（与原来经 ws:/ 写的是同一份数据，所以旧档照样读得到），
+     * 但只认 dir 之内的路径。owner 是这个目录所属的行为包名：Skill 运行时替它记运行记录时用 owns(path, 包名) 判断该不该走这里。
+     */
+    function privateFiles(dir, owner) {
+      if (PRIVATE_DIRS.indexOf(dir) < 0) throw new Error('不是私有目录：' + dir);
+      function keyOf(path) {
+        var parsed = vfs.parse(path), key = parsed.segs.join('/');
+        if (parsed.mount !== 'ws' || (key !== dir && key.indexOf(dir + '/') !== 0)) throw new Error('私有存取口只管 ws:/' + dir + '/ 之内：' + path);
+        return key;
+      }
+      return {
+        dir: dir,
+        owns: function (path, name) {
+          if (owner && name !== owner) return false;
+          try { keyOf(path); return true; } catch (error) { return false; }
+        },
+        readText: async function (path) {
+          var record = await store.get('files', keyOf(path));
+          return record ? String(record.text) : null;
+        },
+        write: async function (path, text) {
+          var key = keyOf(path);
+          if (key === dir) throw new Error('要写到 ws:/' + dir + '/ 里的一个文件');
+          await store.put('files', key, { text: String(text == null ? '' : text), at: Date.now() });
+          return { path: path };
+        },
+        remove: async function (path) { await store.del('files', keyOf(path)); return { path: path, removed: true }; },
+        list: async function (path, options) {
+          var base = keyOf(path), prefix = base + '/';
+          var keys = ((await store.keys('files', prefix)) || []).map(String).filter(function (key) { return key.indexOf(prefix) === 0; });
+          var seen = {}, items = [];
+          keys.sort().forEach(function (key) {
+            var rest = key.slice(prefix.length), slash = rest.indexOf('/');
+            var name = slash >= 0 ? rest.slice(0, slash) : rest;
+            if (seen[name]) return;
+            seen[name] = true;
+            items.push({ name: name, dir: slash >= 0 });
+          });
+          return page(items, options || {});
+        }
+      };
+    }
+    var builtins = { privateFiles: privateFiles, privateKey: privateKey };
 
     /* ---------- mem:/ 记忆 ---------- */
     /*
@@ -878,6 +937,7 @@
         return output;
       }
     });
+    return builtins;
   }
 
   modules.installPageProbe = installPageProbe;

@@ -490,6 +490,70 @@ test('通用 Agent 循环（Skill 侧与导演同一个循环）：交付质检�
   assert.ok(seenText.some((text) => text.includes(copy('grace_denied'))), '收尾轮里查阅工具不再执行');
 });
 
+test('通用 Agent 循环的三个可选项：check(files) 换掉 draft_check 报告、parseDelivery 拿到槽位、maxRevisions 定打回次数；不传时照旧', async (t) => {
+  const h = await host(t);
+  const M = h.modules;
+  const copy = (id) => M.SKILL_COPY['prompt.agent.' + id].text;
+  const sys = [{ role: 'system', content: '测试·S' }, { role: 'user', content: '测试·U' }];
+  const text = (list) => list.map((m) => String(m.content)).join('\n');
+
+  /* 写稿 → 自检 → 交付：check 拿到的是槽位 → 正文，报告原样作为 draft_check 的结果；parseDelivery 的第二参数是各槽位。 */
+  function drafting() {
+    const seen = [];
+    const llm = { taskToolSupport: () => ({ native: false }), chatTask: async (o) => {
+      seen.push(o.messages);
+      if (seen.length === 1) return M.agentProtocol.callBlock('draft_write', { file: 'script', content: '测试·剧本' });
+      if (seen.length === 2) return M.agentProtocol.callBlock('draft_check', {});
+      return '测试·交付';
+    } };
+    return { llm, seen };
+  }
+  const custom = drafting();
+  const checked = [];
+  const got = await M.runSkillAgent({ llm: custom.llm, kind: 'skill/unit/check', messages: sys, tools: [], workspace: ['script', 'index'],
+    check: (files) => { checked.push(plain(files)); return '测试·自定义报告:' + Object.keys(files).join(','); },
+    parseDelivery: (raw, files) => ({ raw, files: plain(files) }) });
+  assert.deepEqual(checked, [{ script: '测试·剧本' }], 'check 拿到写过的槽位与正文');
+  assert.ok(text(custom.seen[2]).includes('测试·自定义报告:script'), 'draft_check 的结果是调用方的报告');
+  assert.deepEqual(plain(got.parsed), { raw: '测试·交付', files: { script: '测试·剧本' } });
+  assert.deepEqual(plain(got.workspace), { script: '测试·剧本' });
+
+  /* 返回对象时序列化成 JSON 交给模型。 */
+  const objective = drafting();
+  await M.runSkillAgent({ llm: objective.llm, kind: 'skill/unit/check-obj', messages: sys, tools: [], workspace: ['script'],
+    check: () => ({ pass: false, issues: ['测试·缺板块'] }) });
+  assert.ok(text(objective.seen[2]).includes(JSON.stringify({ pass: false, issues: ['测试·缺板块'] })));
+
+  /* 不传 check：draft_check 仍是各槽位字数；不传 parseDelivery：parsed 就是原文。 */
+  const plainRun = drafting();
+  const bare = await M.runSkillAgent({ llm: plainRun.llm, kind: 'skill/unit/check-default', messages: sys, tools: [], workspace: ['script', 'index'] });
+  assert.ok(text(plainRun.seen[2]).includes(JSON.stringify([{ file: 'script', length: 5 }, { file: 'index', length: 0 }])), '默认报告是槽位字数');
+  assert.equal(bare.parsed, '测试·交付');
+
+  /* maxRevisions：传 2 时连打回两次、第三稿过关；不传时打回一次、第二稿不过就抛（原行为）；传 0 时第一稿不过就抛。 */
+  function revising(maxRevisions) {
+    const asked = [];
+    const llm = { taskToolSupport: () => ({ native: false }), chatTask: async (o) => { asked.push(o.messages); return '测试·第' + asked.length + '稿'; } };
+    const run = M.runSkillAgent({ llm, kind: 'skill/unit/rev-' + String(maxRevisions), messages: sys, tools: [],
+      ...(maxRevisions === undefined ? {} : { maxRevisions }),
+      parseDelivery: (raw) => { if (raw !== '测试·第3稿') throw new Error('测试·还不行'); return { ok: raw }; } });
+    return { run, asked };
+  }
+  const two = revising(2);
+  assert.deepEqual(plain((await two.run).parsed), { ok: '测试·第3稿' });
+  assert.equal(two.asked.length, 3);
+  for (const n of [1, 2]) {
+    const back = two.asked[n].at(-1);
+    assert.ok(back.role === 'user' && back.content.includes(copy('retry')) && back.content.includes('测试·还不行'), '第 ' + n + ' 次打回走占位并带着错误');
+  }
+  const fallback = revising(undefined);
+  await assert.rejects(fallback.run, /测试·还不行/);
+  assert.equal(fallback.asked.length, 2, '不传 maxRevisions：只打回一次');
+  const none = revising(0);
+  await assert.rejects(none.run, /测试·还不行/);
+  assert.equal(none.asked.length, 1, 'maxRevisions 为 0：不打回');
+});
+
 /* ---------- 文案登记 ---------- */
 test('文案登记：代码里取用的 key 都已登记且填完；copy-slots 在 --strict 下零退出', () => {
   const M = load(['src/reader-env.js', 'src/agent/kernel.js', 'src/agent/turns.js', 'src/agent/director-core.js', 'src/agent/skill-copy.js']);

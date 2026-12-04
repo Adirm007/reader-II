@@ -744,10 +744,29 @@ async function main() {
       assert(!$('#rd-flow-bar').hidden && getComputedStyle($('#rd-flow-bar')).display !== 'none', '有活在跑时活动条应显示');
       assert(/导演 · 编纲 · 自主查阅与编纲（已查 1 项资料）/.test($('#rd-live').textContent) && /查阅世界书 wb:\/设定集\/王都/.test($('#rd-live').textContent), '实时日志应写着当前动作与查阅过程：' + $('#rd-live').textContent.slice(0, 160));
       assert(!/\d\s*\/\s*4/.test($('#rd-flow-card').textContent), '工作流卡里不该再出现「几/4」的步数');
-      /* 草稿工作台：徽章写着草稿进度，折叠的「草稿预览」里能看到已经写下的大纲（不必等定稿或失败）。写草稿不算「查阅资料」。 */
+      /* 草稿工作台：徽章写着草稿进度。写草稿不算「查阅资料」。 */
       assert(/草稿 [\d,]+ 字 · 板块 A–B/.test(stats), '工作态徽章应显示草稿进度：' + stats);
-      const draftFold = $('#rd-flow-draft details[data-fold="ws-draft"]');
-      assert(draftFold && /草稿预览（outline\.md [\d,]+ 字，含板块 A–B）/.test(draftFold.querySelector('summary').textContent)
+      /* 防剧透：没解锁时「草稿预览」的折叠条只写字数，里面只有「查看（会剧透）」。 */
+      const lockedFold = $('#rd-flow-draft details[data-fold="ws-draft"]');
+      assert(lockedFold && /草稿预览（outline\.md [\d,]+ 字，含板块 A–B）/.test(lockedFold.querySelector('summary').textContent)
+        && lockedFold.querySelector('.rd-locked [data-act="dir-spoiler"]') && !lockedFold.querySelector('[data-draft-file]') && !/板块 B/.test(lockedFold.querySelector('.ra-fold-body').textContent),
+        '没解锁时草稿预览只该留「查看（会剧透）」');
+      /* 确认框：确认句少几个字时「查看」是灰的；一字不差（首尾空白不算）才能点，点了这个聊天就解锁，整页重画。 */
+      lockedFold.querySelector('[data-act="dir-spoiler"]').click();
+      const gateBox = await until(() => $('#reader-ii-spoiler[open]'), '防剧透确认框');
+      const phraseBox = gateBox.querySelector('.rs-input'), okBtn = gateBox.querySelector('[data-rs="ok"]');
+      assert(gateBox.querySelector('.rs-phrase')?.textContent === '我确认要查看，哪怕被剧透，为我揭示吧', '确认框上应写着要照抄的那句话');
+      phraseBox.value = '我确认要查看，哪怕被剧透';
+      phraseBox.dispatchEvent(new Event('input', { bubbles: true }));
+      assert(okBtn.disabled, '确认句不全时「查看」应是灰的');
+      phraseBox.value = '  我确认要查看，哪怕被剧透，为我揭示吧 ';
+      phraseBox.dispatchEvent(new Event('input', { bubbles: true }));
+      assert(!okBtn.disabled, '确认句一字不差（首尾空白不算）时「查看」应能点');
+      okBtn.click();
+      await until(() => !$('#reader-ii-spoiler'), '确认后确认框关掉');
+      /* 解锁后：折叠的「草稿预览」里能看到已经写下的大纲（不必等定稿或失败）。 */
+      const draftFold = await until(() => ($('#rd-flow-draft details[data-fold="ws-draft"] [data-draft-file="outline.md"]') ? $('#rd-flow-draft details[data-fold="ws-draft"]') : null), '解锁后的草稿预览');
+      assert(/草稿预览（outline\.md [\d,]+ 字，含板块 A–B）/.test(draftFold.querySelector('summary').textContent)
         && draftFold.querySelector('[data-draft-file="outline.md"]')?.textContent.includes('### 板块 B'), '草稿预览里应有工作台里的大纲');
       assert(/写入草稿 outline\.md/.test($('#rd-live').textContent), '实时日志应记下写入草稿');
       /* 页面被事件驱动着重画了好几轮：插话框还是同一个节点，里面打到一半的字还在。 */
@@ -1177,6 +1196,52 @@ async function main() {
       if (preview) preview.dispose();
       ui.open('director');
     }
+  });
+
+  await step('防剧透：换聊天重新上锁；导演页进度条与简报只留入口；Skill 页黑幕「查看后台剧本」过确认框（取消不解锁，确认后与导演页一起解锁）', async () => {
+    const ui = window.ReaderII.agent;
+    const nowCell = () => $('#rd-status-card .rd-track li[data-on="now"]');
+    ui.open('director');
+    await until(() => nowCell()?.querySelector('span')?.textContent.trim() && $('#rd-brief'), '导演那一步解锁过：进度条写着幕名、简报可见');
+    /* 酒馆发出换聊天的事件：确认框重新上锁，导演页跟着重画。 */
+    await window.SillyTavern.getContext().eventSource.emit('chat_id_changed');
+    await until(() => $('#rd-docs-card .rd-locked [data-act="dir-spoiler"]') && !$('#rd-brief'), '换聊天后简报、大纲与快照只留入口');
+    const cells = Array.from($('#rd-status-card .rd-track').querySelectorAll('li'));
+    const hidden = cells.filter((li) => li.dataset.on !== 'done');
+    assert(hidden.length && hidden.every((li) => !li.querySelector('span').textContent && !li.getAttribute('title') && /^\d+$/.test(li.querySelector('i').textContent)), '当前与后面几幕只该显示序号');
+    assert(cells.filter((li) => li.dataset.on === 'done').every((li) => li.querySelector('span').textContent), '走过的幕照常显示幕名');
+
+    /* Skill 页黑幕：「数据」卡里只有「查看后台剧本」。确认框：取消不解锁；回车只在一字不差时放行。 */
+    ui.open('skills', 'kuromaku-game');
+    const entry = await until(() => $('#rk-data-body [data-act="skill-backstage"]'), 'Skill 页「数据」卡里的「查看后台剧本」');
+    assert(/查看后台剧本/.test(entry.textContent) && !$('#rk-data-body .rk-backstage'), '没解锁时只有入口');
+    entry.click();
+    let box = await until(() => $('#reader-ii-spoiler[open]'), '确认框');
+    assert(/查看后台剧本/.test(box.querySelector('#rs-title')?.textContent || '') && box.dataset.theme, '确认框的标题与主题');
+    box.querySelector('[data-rs="cancel"]').click();
+    await until(() => !$('#reader-ii-spoiler'), '取消后确认框关掉');
+    await sleep(60);
+    assert(/查看后台剧本/.test($('#rk-data-body [data-act="skill-backstage"]')?.textContent || '') && !$('#rk-data-body .rk-backstage'), '取消后仍然上锁');
+    $('#rk-data-body [data-act="skill-backstage"]').click();
+    box = await until(() => $('#reader-ii-spoiler[open]'), '再开确认框');
+    const input = box.querySelector('.rs-input');
+    const enter = () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    input.value = '我确认要查看，哪怕被剧透，为我揭示';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    enter();
+    await sleep(60);
+    assert($('#reader-ii-spoiler[open]') && box.querySelector('[data-rs="ok"]').disabled, '确认句少一个字时回车不该放行');
+    input.value = '我确认要查看，哪怕被剧透，为我揭示吧';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    enter();
+    await until(() => !$('#reader-ii-spoiler'), '一字不差时回车确认');
+    await until(() => $('#rk-data-body .rk-backstage') || /还没有后台剧本/.test($('#rk-data-body')?.textContent || ''), '确认后取回后台剧本');
+    assert(/刷新后台剧本/.test($('#rk-data-body [data-act="skill-backstage"]')?.textContent || ''), '取过之后按钮是「刷新后台剧本」');
+
+    /* 同一个确认框：导演页也跟着解锁。 */
+    ui.open('director');
+    await until(() => $('#rd-brief') && nowCell()?.querySelector('span')?.textContent.trim(), '导演页跟着解锁');
+    return $('#rk-data-body .rk-backstage') ? '取回了后台剧本' : '这个聊天里还没有后台剧本';
   });
 
   await step('全程没有新的报错', async () => {

@@ -877,6 +877,20 @@ test('导演槽位不随读者的开关走：卡没启用 Reader-II、或与原�
   } finally { both.runtime.dispose(); }
 });
 
+test('运行时设置、包启停变了，导演跟着重算与黑幕的互斥（整包装配：boot 听的是运行时不带 event 字段的 change）', async () => {
+  const h = makeHost({ agentSettings: { mode: 'card', approval: 'auto' } });
+  try {
+    await h.api.skills.ready();
+    let calls = 0;
+    h.director.syncSuspended = () => { calls += 1; return false; };
+    h.api.skills.saveSettings({ paused: true });
+    assert.ok(calls >= 1, '暂停整个运行时（黑幕包跟着停）之后导演重算了互斥');
+    const paused = calls;
+    h.api.skills.saveSettings({ paused: false });
+    assert.ok(calls > paused, '恢复之后又重算了一次');
+  } finally { h.dispose(); }
+});
+
 test('导演独立运行：卡没启用 Reader-II 时照样执导；按楼层与生成类型取简报，按回合间隔注入；开关随聊天', async () => {
   const h = makeHost({ directorSettings: { enabled: false } });
   try {
@@ -1132,6 +1146,179 @@ test('建档走助手的权限体系：只读档位与禁止规则拦得住；�
   try {
     assert.equal(none.director.getStatus().pending.length, 0);
   } finally { none.dispose(); }
+});
+
+test('照已有角色条目建档（纯函数）：去掉外部资源、EJS 语法检查、【写法参考】换下模板与指令、设置照搬、索引带 template', () => {
+  /* 外部资源：外链图片只去标签、成对的音视频连内容去掉、CSS url() 与 @import、裸 URL；去完只剩「字段名：」的行整行删；传入的查找式把正则占位删掉。 */
+  const finds = [wbCore.findRegExp('/\\[\\[立绘:([^\\]]+)\\]\\]/g')];
+  const source = [
+    '姓名: 格温',
+    '立绘: <img src="https://img.example/gwen.png">',
+    '[[立绘:格温]]',
+    '主题曲: <audio src="https://cdn.example/a.mp3" controls>不支持</audio>',
+    '身份: 钟表铺学徒 <img src="local/ok.png">',
+    '<style>@import url("https://fonts.example/x.css"); .card{background:url(https://img.example/bg.png)}</style>',
+    '头像: "https://img.example/a.png"',
+    '来源: https://example.com/gwen',
+    '备注: 见 https://example.com/x 的说明',
+    "<%= getvar('stat_data.格温.好感') %>",
+  ].join('\r\n');
+  assert.equal(wbCore.stripExternal(source, finds), [
+    '姓名: 格温',
+    '身份: 钟表铺学徒 <img src="local/ok.png">',
+    '<style> .card{background:}</style>',
+    '备注: 见  的说明',
+    "<%= getvar('stat_data.格温.好感') %>",
+  ].join('\n'));
+  assert.ok(wbCore.stripExternal('[[立绘:格温]]\n姓名: 格温').startsWith('[[立绘:'), '不传查找式时占位留着');
+  assert.equal(wbCore.stripExternal('<video src="//cdn.example/v.mp4"><source src="https://cdn.example/v.webm"></video>\n正文'), '正文', '协议相对的外链也算');
+  assert.equal(wbCore.findRegExp('[[立绘]]').source, wbCore.findRegExp('/\\[\\[立绘\\]\\]/').source, '纯文本的查找串按字面匹配');
+  assert.equal(wbCore.findRegExp('/(/'), null, '写坏了的查找式不认');
+  assert.deepEqual([wbCore.externalReplacement('<img src="https://img.example/$1.png">'), wbCore.externalReplacement('<b>$1</b>'), wbCore.externalReplacement('见 http://x.example')], [true, false, true]);
+
+  /* EJS：标记成对、照 EJS 的编译方式只编译不执行；<%% 与 %%> 是字面。 */
+  const ok = (text) => plain(wbCore.checkEjs(text));
+  assert.deepEqual(ok('普通文本，没有脚本'), { ok: true, error: '' });
+  assert.deepEqual(ok('<% if ((getvar("stat_data.格温.好感") || 0) > 50) { %>\n亲近\n<% } else { %>\n戒备\n<% } %>'), { ok: true, error: '' });
+  assert.deepEqual(ok('<%_ if (a) { -%>是<%_ } _%><%# 注释 %><%= a %><%- b %>'), { ok: true, error: '' });
+  assert.deepEqual(ok('写法是 <%% 与 %%> 都是字面'), { ok: true, error: '' });
+  assert.deepEqual(ok('前文\n<% if (a) { %>是\n<% } '), { ok: false, error: '第 3 行的「<%」没有收尾的「%>」' });
+  assert.deepEqual(ok('甲\n乙 %> 丙'), { ok: false, error: '第 2 行有一个没有开头的「%>」' });
+  assert.deepEqual(ok('<% if (a) { \n<% } %>'), { ok: false, error: '第 1 行的「<%」还没收尾，第 2 行又开了一个' });
+  const broken = wbCore.checkEjs('<% if (a) { %>只开了头');
+  assert.ok(!broken.ok && broken.error.startsWith('脚本编译不过：'), broken.error);
+
+  /* 【写法参考】：换下【生成指令】与【格式模板】；EJS 那条只在参考条目里有 <% 时出现；outline 为 null 不附大纲；temp_event 带着参考条目也还是小卡片。 */
+  const mine = wbCore.normalizeTemplate({ id: 'mine', name: '我的模板', templateText: '名字: ${名字}\n来历: ${来历}', generationInstruction: '照着写', entryNameRule: '用名字', output: { targetWorldbook: '我的人物志', strategyType: 'selective', keywordMode: 'smart', order: 77 } });
+  const character = { ...INDEX.new_characters[0], template: { book: '设定集', entry: '格温' } };
+  const ejsRef = { name: '格温', content: '姓名: 格温\n<% if (a) { %>亲近<% } %>' };
+  const withRef = wbCore.buildEntryMessages({ character, template: mine, reference: ejsRef, outline: OUTLINE, recent: '[#2 艾琳]\n她递来毛巾。', userName: '林渡' })[1].content;
+  for (const part of ['【写法参考】', '「格温」', '「莫师傅」', ejsRef.content, '它用到的 EJS', '【条目名规则】\n用名字', '【参考资料 · 本卷大纲', '她递来毛巾', '<reader_content>', '<reader_primary_keywords>']) assert.ok(withRef.includes(part), part);
+  for (const part of ['【生成指令】', '照着写', '【格式模板】', '名字: ${名字}']) assert.ok(!withRef.includes(part), part);
+  assert.ok(withRef.indexOf('【生成对象】') < withRef.indexOf('【写法参考】') && withRef.indexOf('【写法参考】') < withRef.indexOf('【条目名规则】'), '写法参考占原来生成指令的位置');
+  const plainRef = wbCore.buildEntryMessages({ character, template: mine, reference: { name: '格温', content: '姓名: 格温\n身份: 学徒' }, outline: null, userName: '林渡' })[1].content;
+  assert.ok(plainRef.includes('【写法参考】') && !plainRef.includes('它用到的 EJS'), '参考条目没有 EJS 时不提 EJS');
+  assert.ok(!plainRef.includes('【参考资料 · 本卷大纲'), 'outline 为 null 时不附大纲');
+  const blank = wbCore.buildEntryMessages({ character, template: mine, reference: { name: '格温', content: '  ' }, outline: OUTLINE, userName: '林渡' })[1].content;
+  assert.ok(blank.includes('【格式模板】') && !blank.includes('【写法参考】'), '参考正文是空的就照模板写');
+  const compact = wbCore.buildEntryMessages({ character: { ...INDEX.new_characters[1], template: { book: '设定集', entry: '格温' } }, template: mine, reference: ejsRef, outline: OUTLINE, userName: '林渡' })[1].content;
+  assert.ok(compact.includes('一次性的龙套') && compact.includes('【格式模板】') && !compact.includes('【写法参考】'), 'temp_event 不照参考条目');
+
+  /* 设置照搬：位置、深度、顺序、触发策略、概率、递归；关键词、名字、正文不透传；写到哪本书与条目名规则取模板库的。 */
+  const refEntry = {
+    uid: 7, name: '格温', comment: '格温', content: '姓名: 格温', enabled: true,
+    strategy: { type: 'selective', keys: ['格温'], keys_secondary: { logic: 'and_any', keys: ['学徒'] }, scan_depth: 3 },
+    position: { type: 'at_depth', role: 'system', depth: 2, order: 321 }, probability: 80,
+    recursion: { prevent_incoming: false, prevent_outgoing: true, delay_until: 2 },
+  };
+  const copied = wbCore.referenceTemplate(mine, refEntry);
+  const out = copied.output;
+  assert.deepEqual([out.targetWorldbook, out.strategyType, out.positionType, out.role, out.depth, out.order, out.probability, out.scanDepth, out.keywordMode, out.preventIncoming, out.preventOutgoing],
+    ['我的人物志', 'selective', 'at_depth', 'system', 2, 321, 80, 3, 'smart', false, true]);
+  assert.deepEqual([copied.id, copied.entryNameRule, copied.templateText], ['mine', '用名字', '']);
+  const pass = plain(out.passthroughSettings);
+  assert.ok(!('keys' in pass.strategy) && !('keys_secondary' in pass.strategy) && !('name' in pass) && !('content' in pass) && !('uid' in pass) && !('comment' in pass), JSON.stringify(pass));
+  const built = wbCore.buildEntry(copied, { entryName: '莫师傅', content: '姓名: 莫师傅', primary: ['莫师傅'], secondary: [] }, { name: '莫师傅', roleKind: 'npc' }, ['老莫']);
+  assert.deepEqual([built.position.type, built.position.role, built.position.depth, built.position.order, built.probability, built.strategy.scan_depth, built.recursion.prevent_incoming, built.recursion.prevent_outgoing, built.recursion.delay_until],
+    ['at_depth', 'system', 2, 321, 80, 3, false, true, 2]);
+  assert.deepEqual(plain(built.strategy.keys), ['莫师傅'], '关键词是新角色自己的');
+
+  /* 结构索引：npc 的 template 留着（书名与条目名都要有），temp_event 一律 null。 */
+  const index = core.normalizeIndex({ ...INDEX, new_characters: [character, { ...INDEX.new_characters[1], template: { book: '设定集', entry: '旧港' } }, { name: '老周', kind: 'npc', brief: '摆渡人', template: { book: '', entry: '格温' } }] }, OUTLINE);
+  assert.deepEqual(plain(index.newCharacters.map((item) => [item.name, item.template])), [['莫师傅', { book: '设定集', entry: '格温' }], ['港务司书记', null], ['老周', null]]);
+  assert.deepEqual([plain(core.templateRef({ book: ' 设定集 ', entry: ' 格温 ' })), core.templateRef('设定集/格温'), core.templateRef(null)], [{ book: '设定集', entry: '格温' }, null, null]);
+});
+
+test('照已有角色条目建档（导演整流程）：写法参考与设置照搬、正则引出的外链去掉、EJS 坏了打回重写；找不到参考条目退回模板库，temp_event 不变', async () => {
+  const mine = { id: 'mine', name: '我的模板', templateText: '名字: ${名字}\n来历: ${来历；两百字}', generationInstruction: '照着我的模板写', entryNameRule: '用名字', output: { targetWorldbook: '我的人物志', strategyType: 'selective', keywordMode: 'smart', order: 77 } };
+  const REF = {
+    uid: 7, name: '格温', enabled: true,
+    content: [
+      '姓名: 格温',
+      '立绘: <img src="https://img.example/gwen.png">',
+      '[[立绘:格温]]',
+      '身份: 钟表铺学徒，**倔强**',
+      '<% if ((getvar("stat_data.格温.好感") || 0) > 50) { %>',
+      '对主角: 亲近',
+      '<% } else { %>',
+      '对主角: 戒备',
+      '<% } %>',
+      '来源: https://example.com/gwen',
+    ].join('\n'),
+    strategy: { type: 'selective', keys: ['格温', '学徒'], keys_secondary: { logic: 'and_any', keys: [] }, scan_depth: 3 },
+    position: { type: 'at_depth', role: 'system', depth: 2, order: 321 }, probability: 80,
+    recursion: { prevent_incoming: false, prevent_outgoing: true, delay_until: 2 },
+  };
+  const index = { ...INDEX, new_characters: [
+    { ...INDEX.new_characters[0], template: { book: '设定集', entry: '格温' } },
+    { name: '老周', kind: 'npc', brief: '渡口的摆渡人', keywords: ['老周'], template: { book: '设定集', entry: '没有这一条' } },
+    { ...INDEX.new_characters[1], template: { book: '设定集', entry: '格温' } },
+  ] };
+  const BROKEN = ENTRY_NPC.replace('</reader_content>', '<% if ((getvar("stat_data.莫师傅.好感") || 0) > 50) { %>\n对主角: 亲近\n</reader_content>');
+  const GOOD = ENTRY_NPC.replace('</reader_content>', '<% if ((getvar("stat_data.莫师傅.好感") || 0) > 50) { %>\n对主角: 亲近\n<% } else { %>\n对主角: 戒备\n<% } %>\n</reader_content>');
+  const ZHOU = ENTRY_NPC.replaceAll('莫师傅', '老周').replaceAll('老莫', '周师傅');
+  const h = await activated({
+    agentSettings: { mode: 'card', approval: 'auto' }, directorSettings: { enabled: true, wbTemplateId: 'mine' },
+    storage: { reader_ii_template_library_v1: { templates: [mine] } },
+    replies: {
+      plan: delivery(OUTLINE, index, brief('Phase 1 · 雨夜')),
+      entry_npc: (call) => {
+        if (String(call.prompts[1].content).includes('姓名：老周')) return ZHOU;
+        return call.prompts.some((p) => String(p.content).includes('【条目检查未通过】')) ? GOOD : BROKEN;
+      },
+    },
+    extend: ({ ctx }) => {
+      ctx.extensionSettings.regex = [
+        { id: 'r1', scriptName: '立绘', findRegex: '/\\[\\[立绘:([^\\]]+)\\]\\]/g', replaceString: '<img src="https://img.example/$1.png">', disabled: false },
+        { id: 'r2', scriptName: '加粗', findRegex: '/\\*\\*(.+?)\\*\\*/g', replaceString: '<b>$1</b>', disabled: false },
+        { id: 'r3', scriptName: '停用的', findRegex: '/身份/g', replaceString: '<img src="https://img.example/x.png">', disabled: true },
+      ];
+    },
+  });
+  try {
+    /* 编纲与结构重构的交付说明里多了 template（索引样例与 npc 那一句）。 */
+    const planText = h.model.of('plan')[0].prompts.map((p) => String(p.content)).join('\n');
+    assert.ok(planText.includes('"template":{"book":"书名","entry":"条目名"}') && planText.includes('kind 为 npc 的角色，template 填世界书里一条已有的角色条目'));
+    h.worldbooks['设定集'].push(REF);
+    const pending = h.director.getStatus().pending;
+    assert.deepEqual(plain(pending.map((item) => [item.name, item.kind])), [['莫师傅', 'npc'], ['老周', 'npc'], ['港务司书记', 'temp_event']]);
+
+    /* 有参考条目：【写法参考】是去掉外部资源后的原文，EJS 与不引外链的正则片段原样留着；第一稿 EJS 坏了打回，第二稿过关才写入。 */
+    const mo = await h.director.confirmPendingEntry(pending[0].id);
+    assert.deepEqual([mo.ok, mo.book, mo.name], [true, '我的人物志', '莫师傅']);
+    const asks = h.model.of('entry_npc');
+    assert.equal(asks.length, 2, 'EJS 坏了打回一次');
+    const first = String(asks[0].prompts[1].content);
+    for (const part of ['【写法参考】', '「格温」', '它用到的 EJS', '姓名: 格温', '身份: 钟表铺学徒，**倔强**', 'getvar("stat_data.格温.好感")', '<% } else { %>', '【条目名规则】\n用名字']) assert.ok(first.includes(part), part);
+    for (const part of ['【格式模板】', '【生成指令】', '照着我的模板写', '来历: ${来历；两百字}', '[[立绘:', '立绘:', 'img.example', 'https://', '来源']) assert.ok(!first.includes(part), part);
+    assert.ok(asks[1].last.includes('【条目检查未通过】EJS 语法检查没有通过') && asks[1].last.includes('请修正后按强制输出协议重新输出完整条目'));
+    assert.ok(asks[1].prompts.some((p) => p.role === 'assistant' && String(p.content) === BROKEN), '上一稿留在对话里');
+    const books = h.worldbooks['我的人物志'];
+    assert.equal(books.length, 1);
+    const written = books[0];
+    assert.ok(written.content.includes('<% } else { %>'), '写入的是过了检查的第二稿');
+    assert.deepEqual([written.name, written.position.type, written.position.role, written.position.depth, written.position.order, written.probability, written.strategy.type, written.strategy.scan_depth, written.recursion.prevent_incoming, written.recursion.prevent_outgoing, written.recursion.delay_until],
+      ['莫师傅', 'at_depth', 'system', 2, 321, 80, 'selective', 3, false, true, 2], '设置照搬参考条目');
+    assert.deepEqual(plain(written.strategy.keys), ['莫师傅', '老莫'], '关键词是新角色自己的');
+    assert.equal(written.extra.reader_ii_director.name, '莫师傅');
+
+    /* 找不到参考条目：退回模板库（【格式模板】与生成指令都在，设置取模板的）。 */
+    const zhou = await h.director.confirmPendingEntry(pending[1].id);
+    assert.equal(zhou.ok, true);
+    const zhouAsk = h.model.of('entry_npc').filter((call) => String(call.prompts[1].content).includes('姓名：老周'));
+    assert.equal(zhouAsk.length, 1);
+    const zhouText = String(zhouAsk[0].prompts[1].content);
+    assert.ok(zhouText.includes('【格式模板】') && zhouText.includes('来历: ${来历；两百字}') && zhouText.includes('照着我的模板写') && !zhouText.includes('【写法参考】'));
+    const zhouEntry = h.worldbooks['我的人物志'].find((entry) => entry.name === '老周');
+    assert.deepEqual([zhouEntry.position.order, zhouEntry.probability], [77, 100]);
+
+    /* temp_event：照旧是小卡片，不看参考条目。 */
+    const clerk = await h.director.confirmPendingEntry(pending[2].id);
+    assert.equal(clerk.ok, true);
+    const temp = h.model.of('entry_temp')[0].last;
+    assert.ok(temp.includes('一次性的龙套') && temp.includes('【格式模板】') && !temp.includes('【写法参考】'));
+    assert.equal(h.director.getStatus().pending.length, 0);
+  } finally { h.dispose(); }
 });
 
 /* ========================================================================================================

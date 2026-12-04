@@ -109,11 +109,18 @@
       } }, ops);
     }
     function storageCtx(name) { return { skill: { name: name } }; }
+    /* 内置包的私有数据目录（ws:/ 挂载上看不见）：运行时替那个包记账（运行记录等）时走它自己的存取口，别的包照旧经权限与 ws:/。 */
+    function own(name, path) {
+      var list = Array.isArray(deps.privateFiles) ? deps.privateFiles : deps.privateFiles ? [deps.privateFiles] : [];
+      return list.filter(function (files) { return files && typeof files.owns === 'function' && files.owns(path, name); })[0] || null;
+    }
     var io = {
-      read: function (name, path, ops) { return steps.read(path, storageCtx(name), options(name, ops)); },
-      write: function (name, path, value, ops) { return steps.write(path, value, storageCtx(name), options(name, ops)); },
-      remove: function (name, path, ops) { return steps.remove(path, storageCtx(name), options(name, ops)); },
+      read: function (name, path, ops) { var p = own(name, path); return p ? p.readText(path) : steps.read(path, storageCtx(name), options(name, ops)); },
+      write: function (name, path, value, ops) { var p = own(name, path); return p ? p.write(path, value) : steps.write(path, value, storageCtx(name), options(name, ops)); },
+      remove: function (name, path, ops) { var p = own(name, path); return p ? p.remove(path) : steps.remove(path, storageCtx(name), options(name, ops)); },
       list: async function (name, path, page) {
+        var p = own(name, path);
+        if (p) return p.list(path, page);
         var req = { tool: 'ls', skill: name, effect: 'read', scope: deps.vfs.scope(path, 'read'), path: path };
         var decision = deps.agent.permissions.evaluate(req);
         if (decision.decision === 'ask' && await confirm(req, name) !== 'allow') throw new Error('已拒绝 ' + path);

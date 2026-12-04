@@ -388,15 +388,24 @@
     return phases.map(function (phase, index) { return { n: index + 1, title: phase.title }; });
   }
 
+  /* 新角色建档的「参考条目」：{ book, entry }，两样都有才算数；没有就是 null（建档时退回模板库）。 */
+  function templateRef(raw) {
+    if (!isObject(raw)) return null;
+    var book = str(raw.book).trim(), entry = str(raw.entry).trim();
+    return book && entry ? { book: book, entry: entry } : null;
+  }
+
   function normalizeCharacters(list) {
     var seen = {};
     return (Array.isArray(list) ? list : []).filter(isObject).map(function (item) {
       var name = str(item.name).replace(/[\r\n<>\/:"\\|?*#]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+      var kind = /temp|event|龙套|一次性|事件/i.test(str(item.kind)) ? 'temp_event' : 'npc';
       return {
         name: name,
-        kind: /temp|event|龙套|一次性|事件/i.test(str(item.kind)) ? 'temp_event' : 'npc',
+        kind: kind,
         brief: clip(item.brief, 300),
-        keywords: (Array.isArray(item.keywords) ? item.keywords : []).map(function (key) { return str(key).trim().slice(0, 30); }).filter(Boolean).slice(0, 8)
+        keywords: (Array.isArray(item.keywords) ? item.keywords : []).map(function (key) { return str(key).trim().slice(0, 30); }).filter(Boolean).slice(0, 8),
+        template: kind === 'npc' ? templateRef(item.template) : null
       };
     }).filter(function (item) {
       if (!item.name || seen[item.name]) return false;
@@ -1339,7 +1348,7 @@
     return parts.join('\n\n');
   }
 
-  var INDEX_SAMPLE = '{"title":"本卷标题（不带书名号）","phases":[{"n":1,"title":"阶段名"}],"new_characters":[{"name":"姓名","kind":"npc","brief":"定位、性格与说话习惯的要点（80 字以内）","keywords":["会在聊天里出现的叫法"]}]}';
+  var INDEX_SAMPLE = '{"title":"本卷标题（不带书名号）","phases":[{"n":1,"title":"阶段名"}],"new_characters":[{"name":"姓名","kind":"npc","brief":"定位、性格与说话习惯的要点（80 字以内）","keywords":["会在聊天里出现的叫法"],"template":{"book":"书名","entry":"条目名"}}]}';
   var DELIVERY_NOTES = [
     '<volume_outline>',
     '（完整大纲：板块 A–E；每个板块以单独一行的「### 板块 A：……」这样的三级标题开头；板块 D 的每个阶段以单独一行的「#### Phase N：阶段名」开头，N 从 1 连续编号；板块 C 里「后台完整实情」与「客观推进时钟」各自单独起一行、以这几个字开头）',
@@ -1351,7 +1360,8 @@
     '（下一轮的《导演简报》，建议 800–1200 字左右、不超过 ' + BRIEF_LIMIT + ' 字，固定五栏，每栏以栏名开头单独成段：' + BRIEF_COLUMNS.join('') + '。凡帮助正文模型演活人物情绪、拿准态度分寸或埋好伏笔所需的必要后台真相皆可写入，但须明确区分「给正文模型帮助理解」与「直接给玩家看」，标注哪些仅作内在情绪支撑、不可直白提前向玩家说破。）',
     '</first_brief>',
     '',
-    'volume_index 必须是合法 JSON：phases 与板块 D 的 Phase 一一对应；new_characters 只列板块 B 里标了 [新增] 的角色，kind 取 npc（会长期留在这个世界里的人物）或 temp_event（只为本卷某个场面服务的龙套、一次性事件），没有新增就给空数组。'
+    'volume_index 必须是合法 JSON：phases 与板块 D 的 Phase 一一对应；new_characters 只列板块 B 里标了 [新增] 的角色，kind 取 npc（会长期留在这个世界里的人物）或 temp_event（只为本卷某个场面服务的龙套、一次性事件），没有新增就给空数组。',
+    'kind 为 npc 的角色，template 填世界书里一条已有的角色条目（选定位最接近的那条，新条目会照它的写法写）；世界书里没有角色条目，或 kind 为 temp_event 时，填 null。'
   ].join('\n');
 
   /*
@@ -2121,7 +2131,8 @@
     initialState: initialState, normalizeState: normalizeState, emptySnapshots: emptySnapshots, normalizeSnapshots: normalizeSnapshots,
     makeSnapshot: makeSnapshot, snapshotMatches: snapshotMatches, pickSnapshot: pickSnapshot, pushSnapshot: pushSnapshot, pruneVersions: pruneVersions,
     latestVersion: latestVersion, addVersion: addVersion,
-    inferPhases: inferPhases, normalizeIndex: normalizeIndex, parseFinalOutline: parseFinalOutline, inspectSelfCheck: inspectSelfCheck,
+    inferPhases: inferPhases, outlineSections: outlineSections, templateRef: templateRef,
+    normalizeIndex: normalizeIndex, parseFinalOutline: parseFinalOutline, inspectSelfCheck: inspectSelfCheck,
     validateFinalDelivery: validateFinalDelivery, buildRevisionPrompt: buildRevisionPrompt, isSelfCheckOnly: isSelfCheckOnly, mergeSelfCheck: mergeSelfCheck, phaseTitle: phaseTitle,
     /* 总导演的私有草稿工作台 */
     DRAFT_SLOTS: DRAFT_SLOTS, WORKSPACE_LIMIT: WORKSPACE_LIMIT, draftSlots: draftSlots, draftSlot: draftSlot, emptyWorkspace: emptyWorkspace,

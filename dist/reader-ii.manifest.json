@@ -1,16 +1,16 @@
 {
   "format": 2,
   "name": "reader-ii",
-  "version": "4.1.0-alpha.39",
+  "version": "4.1.0-alpha.40",
   "hash": "SHA-256（文本使用 UTF-8 与 LF，ZIP 按原始字节）",
   "files": {
     "dist/reader-ii.ext.js": {
-      "sha256": "0ae21cc02831c2bc657046cdfeac477fa0fbf2a05d43353dda8cff23aeaf35b1",
-      "bytes": 3309173
+      "sha256": "399e09a98d5b58ad16ae25e912bd776e11ae02639a4010047f9216f34a4f42dd",
+      "bytes": 3400626
     },
     "dist/reader-ii-companion.zip": {
-      "sha256": "3fcccfc0d05190384ab2eb4d6e340ee6c173c71c426422888e6e4cab6c433b1f",
-      "bytes": 54755
+      "sha256": "d0e4a098f782794b23616a84d12699db14e3a2241d724609157d49b5a6b29d5d",
+      "bytes": 54754
     }
   }
 }

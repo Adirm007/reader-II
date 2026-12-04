@@ -78,10 +78,21 @@
     var controls = modules.createPanelControls(view, 'data-d', 'cfg.', restoreArmed);
     var numberField = controls.numberField, selectField = controls.selectField, switchField = controls.switchField;
     var button = controls.button, fold = controls.fold, replaceBlock = controls.replaceBlock;
-    /* 分卷大纲的 Phase 进度条（剧情分幕：走过的、当前的、还没到的）。只用在执导中的状态卡上。 */
+    /*
+     * 防剧透（ui-spoiler.js，与黑幕共用一个确认框）：解锁前，草稿预览、下一轮简报 / 当前大纲 / 楼层快照、待建档的新角色只留「查看（会剧透）」入口，
+     * Phase 进度条上当前这一幕与后面的只显示序号。解锁只对这个聊天、这次页面会话有效。宿主没给确认框（旧的装配）时照旧全部显示。
+     */
+    var gate = view.spoiler || null;
+    function open() { return !gate || gate.unlocked(); }
+    var SPOILER_NOTE = '导演为这一卷写好的后续大纲、简报与新角色都在这里。看过之后，故事里的意外就没有了。';
+    function lockedHtml(text) {
+      return '<div class="rd-locked"><p>' + esc(text) + '</p>' + button('dir-spoiler', '查看（会剧透）', 'is-small') + '</div>';
+    }
+    /* 分卷大纲的 Phase 进度条（剧情分幕：走过的、当前的、还没到的）。只用在执导中的状态卡上。hidden 的只显示序号。 */
     function track(items) {
       return '<ol class="rd-track">' + items.map(function (item, index) {
-        return '<li data-on="' + esc(item.on) + '" title="' + esc(item.title) + '"><i>' + (index + 1) + '</i><span>' + esc(item.title) + '</span></li>';
+        var title = item.hidden ? '' : item.title;
+        return '<li data-on="' + esc(item.on) + '" title="' + esc(title) + '"><i>' + (index + 1) + '</i><span>' + esc(title) + '</span></li>';
       }).join('') + '</ol>';
     }
 
@@ -167,8 +178,9 @@
           + '<span>' + (v.hasBrief ? '简报' + (v.briefExact ? '已备好' : '是上一次的（等下一次巡检）') : '还没有简报') + '</span>'
           + '<span>硬事实 ' + esc(v.facts.length) + ' 条</span>' + (s.created ? '<span>已建档 ' + esc(s.created) + ' 个条目</span>' : '') + '</div>';
         if (v.phases.length) {
+          var shown = open();
           html += track(v.phases.map(function (phase) {
-            return { title: phase.title || 'Phase ' + phase.n, on: phase.n < v.phaseCursor ? 'done' : phase.n === v.phaseCursor ? 'now' : 'todo' };
+            return { title: phase.title || 'Phase ' + phase.n, on: phase.n < v.phaseCursor ? 'done' : phase.n === v.phaseCursor ? 'now' : 'todo', hidden: !shown && phase.n >= v.phaseCursor };
           }));
         }
         if (v.progress || v.reason) {
@@ -320,7 +332,11 @@
       if (!a) return '';
       var plan = !!s.plan, html = '';
       var w = a.workspace, files = a.draftFiles || {};
-      if (w && !w.empty) {
+      if (!open() && ((w && !w.empty) || a.lastOutput)) {
+        /* 没解锁：折叠条上只有字数，里面只有「查看（会剧透）」。 */
+        html += fold(plan ? 'ws-draft' : 'rs-ws-draft', (plan ? '草稿预览（' : '重构草稿预览（') + (w && !w.empty ? (w.outlineChars ? 'outline.md ' + esc(draftShape(w)) : '共 ' + esc(count(w.totalChars)) + ' 字')
+          : esc(a.lastOutput.length) + ' 字') + '）', lockedHtml('草稿写着这一卷接下来要发生的事，看了会剧透。'), false);
+      } else if (w && !w.empty) {
         /* 草稿工作台：总导演边写边存的那一稿（不必等定稿或失败才看得见）。大纲在最前面，其余槽位跟在后面。 */
         var slots = (w.slots || []).filter(function (slot) { return slot.written; });
         var body = '<p class="ra-note">' + (w.slots || []).map(function (slot) {
@@ -341,6 +357,7 @@
 
     function flowPendingHtml(s) {
       if (!s.pending.length) return '';
+      if (!open()) return '<div class="ra-sub">待建档的新角色</div>' + lockedHtml(s.pending.length + ' 位新角色等着建档：名字与要点会剧透。');
       return '<div class="ra-sub">待建档的新角色</div><p class="ra-note">导演在大纲里新引入的人物。写入时按世界书模板生成条目；写进去之后能在「设置 → 改动记录」里撤销。</p>'
         + s.pending.map(function (item) {
           var writing = item.status === 'writing';
@@ -438,9 +455,10 @@
       var serial = ++docsSerial;
       var active = !!s.volume;
       var archive = { volumes: [], canRestore: false }, brief = null, outline = null, snapshots = [];
+      var shown = open();
       try {
         archive = await director.getArchive();
-        if (active) { brief = await director.getBrief(); outline = await director.getOutline(); snapshots = await director.listSnapshots(); }
+        if (active && shown) { brief = await director.getBrief(); outline = await director.getOutline(); snapshots = await director.listSnapshots(); }
       } catch (error) {
         active = false;
         say('读取大纲与简报失败：' + message(error), true);
@@ -449,7 +467,9 @@
       var card = $('#rd-docs-card');
       if (card) card.hidden = !active && !archive.volumes.length;
       var html = '';
-      if (active) {
+      /* 没解锁：下一轮简报、当前大纲、楼层快照都不取也不画，只留入口；已完结各卷属于过去的剧情，照常显示。 */
+      if (active && !shown) html += lockedHtml('下一轮简报、当前大纲与楼层快照写着接下来要发生的事，看了会剧透。');
+      else if (active) {
         var limit = core ? core.BRIEF_LIMIT : 1200;
         html += '<div class="ra-field-stack"><label for="rd-brief">下一轮的导演简报'
           + '<span class="ra-hint">正文生成之前注入的就是它（位置在「设置 → 正文提示词位置 → 导演简报」）。' + (brief.forked ? '当前楼层与记录对不上，暂不注入。' : brief.exact ? '已按最新一楼备好。' : '这是上一次巡检留下的，下一次巡检后更新。') + '</span></label>'
@@ -626,6 +646,8 @@
       if (!stops.length) {
         stops.push(director.onChange(function (reason) { if (visible) refresh(reason); }));
         if (jobs) stops.push(jobs.onChange(function (job) { if (visible && job.owner === 'director') updateLive(); }));
+        /* 解锁、重新上锁（换了聊天）：会剧透的那几块整页重画一遍。 */
+        if (gate && typeof gate.onChange === 'function') stops.push(gate.onChange(function () { if (visible) refresh('all'); }));
       }
       refresh('all');
     }
@@ -708,6 +730,11 @@
     async function action(name, actor) {
       if (!director) return;
       try {
+        if (name === 'dir-spoiler') {
+          /* 确认框（与黑幕共用）：确认了就解锁这个聊天，gate 的通知会把整页重画。 */
+          if (gate) gate.ask({ title: '查看会剧透的内容', note: SPOILER_NOTE }).then(function (yes) { if (yes && visible) refresh('all'); });
+          return;
+        }
         if (name === 'dir-activate') {
           launch(director.activate({ feedback: sayText() }), function (result) { return result && result.done ? '大纲已定稿，导演开始执导' : ''; });
           clearSay();

@@ -13,6 +13,7 @@
     var selected = DIRECTOR, visible = false, creating = false, token = 0, importBundle = null;
     var dirty = {}, stops = [], arm = {}, cachedRuns = [], cachedData = {}, activeChat = '', refreshTimer = null;
     var kb = view.knowledge || null, kbEdit = null;
+    var gate = view.spoiler || null, backstage = null;
     var c = modules.createPanelControls(view, 'data-k', '', restoreArmed);
     try { selected = env.storage.getItem(SELECTION) || DIRECTOR; } catch (_) { /* 存储可能关闭 */ }
     function button(id, label, data, kind, disabled) {
@@ -73,8 +74,12 @@
       if (name) select(name);
       else paint();
       if (options && options.section) focusSection(options.section);
+      /* 黑幕面板的「查看后台剧本」（确认框已在面板那边过了）：直接把后台剧本取来展开在「数据」卡里。 */
+      if (options && options.backstage) loadBackstage().catch(function (e) { say(String(e.message || e), true); });
       if (!stops.length) {
         stops.push(api.on('change', schedule));
+        /* 解锁、重新上锁（换了聊天）：「数据」卡跟着重画。 */
+        if (gate && typeof gate.onChange === 'function') stops.push(gate.onChange(function () { if (!gate.unlocked()) backstage = null; schedule(); }));
         if (jobs) stops.push(jobs.onChange(function (job) { if (job.owner === selected) schedule(); }));
         var d = dock();
         if (d && typeof d.on === 'function') stops.push(d.on(schedule));
@@ -115,7 +120,7 @@
     function hide() { visible = false; if (director) director.hide(); ++token; }
     function select(name) {
       if (creating || selected !== name) {
-        selected = name; dirty = {}; arm = {}; cachedRuns = []; cachedData = {}; activeChat = ''; kbEdit = null;
+        selected = name; dirty = {}; arm = {}; cachedRuns = []; cachedData = {}; activeChat = ''; kbEdit = null; backstage = null;
         var pane = $('#rk-detail');
         if (pane) pane.innerHTML = '';
         say('');
@@ -220,9 +225,78 @@
         + (pkg.source === 'override' || pkg.overridden ? button('restore', '恢复内置') : '') + button('delete', '删除', undefined, 'is-small is-bad')
         + '</div><div id="rk-errors" role="status"></div>';
     }
-    function dataHtml() {
-      return Object.keys(cachedData).map(function (path, i) { return c.fold('data-' + i, esc(path), pre(cachedData[path])); }).join('')
-        + '<div class="rd-acts">' + button('clear', '清空聊天数据') + '</div>';
+    /*
+     * 「数据」卡。防剧透（ui-spoiler.js，与导演页、黑幕面板共用一个确认框）：
+     *   · 导演包（名字是 volume-director，或存储根在 ws:/director）解锁前只列文件名；
+     *   · 黑幕包多一个「查看后台剧本」：过了确认框才去取剧本全文、幕号、补丁、编局进度与待建档的新角色。
+     * 解锁只对当前聊天、这次页面会话有效；换了聊天，取回来的后台剧本也一起丢掉。
+     */
+    var BACKSTAGE_NOTE = '后台剧本写着这一卷接下来要发生的事：人物的结局、暗处的布局、对你下一步的预判。看过之后，故事里的意外就没有了。';
+    var DIRECTOR_NOTE = '导演为这一卷写好的后续大纲、简报与新角色都在这里。看过之后，故事里的意外就没有了。';
+    function opened() { return !gate || gate.unlocked(); }
+    function directorPackage(pkg) {
+      var storage = pkg && pkg.manifest && pkg.manifest.storage, base = String(storage && storage.root || '');
+      return selected === DIRECTOR || /^ws:\/director(?:\/|$)/.test(base);
+    }
+    function dataHtml(pkg) {
+      var names = Object.keys(cachedData), html;
+      if (directorPackage(pkg) && !opened()) {
+        html = (names.length ? '<ul class="ra-list">' + names.map(function (path) { return '<li><code>' + esc(path) + '</code></li>'; }).join('') + '</ul>' : '')
+          + '<div class="rd-locked"><p>导演的档案写着接下来要发生的事，解锁前只列文件名。</p>' + button('spoiler', '查看（会剧透）') + '</div>';
+      } else html = names.map(function (path, i) { return c.fold('data-' + i, esc(path), pre(cachedData[path])); }).join('');
+      return html + backstageHtml() + '<div class="rd-acts">' + button('clear', '清空聊天数据') + '</div>';
+    }
+    function kv(label, text) { return '<div class="ra-kv"><b>' + esc(label) + '</b><span>' + esc(text).replace(/\n/g, '<br>') + '</span></div>'; }
+    var CAST_STATE = { pending: '待建档', writing: '写入中', failed: '没写成' };
+    function backstageHtml() {
+      var k = kuro();
+      if (!k || selected !== k.name || typeof k.backstage !== 'function') return '';
+      var fetched = !!(backstage && backstage.chat === view.chatKey() && opened()), b = fetched ? backstage.data : null;
+      /* 取过了但这个聊天没有局（没选这个人格、读者没开）：照实说一句，按钮变成刷新。 */
+      if (!b) return (fetched ? '<p class="ra-note">这个聊天里还没有后台剧本。</p>' : '') + '<div class="rd-acts">' + button('backstage', fetched ? '刷新后台剧本' : '查看后台剧本') + '</div>';
+      var parts = [], sc = b.script;
+      if (sc) {
+        var a = sc.act || {}, current = sc.patches.filter(function (p) { return p.act === sc.cursor; }), older = sc.patches.filter(function (p) { return p.act !== sc.cursor; });
+        parts.push(kv('当前幕', '第 ' + sc.cursor + ' / ' + sc.total + ' 幕' + (a.title ? '「' + a.title + '」' : '') + (a.landing ? ' · 本幕落点：' + a.landing : '')));
+        parts.push(kv('本幕补丁', current.length ? current.map(function (p) { return p.text; }).join('\n') : '（没有）'));
+        if (sc.usedFallbacks.length) parts.push(kv('已用退路', '第 ' + sc.usedFallbacks.join('、') + ' 幕'));
+        parts.push(c.fold('backstage-script', esc('后台剧本（第 ' + sc.version + ' 版' + (sc.title ? '《' + sc.title + '》' : '') + '）'), pre(sc.text || '（剧本文件读不到）'), true));
+        if (older.length) parts.push(c.fold('backstage-patches', '前几幕的补丁', pre(older.map(function (p) { return '第 ' + p.act + ' 幕：' + p.text; }).join('\n'))));
+      } else parts.push('<p class="ra-note">这一卷的剧本还没有编好。</p>');
+      if (b.planning) {
+        var pl = b.planning;
+        parts.push(kv('编局', pl.label + (pl.running ? '（进行中）' : pl.stopped ? '（已停下，点工作状态里的「重试」接着编）' : '（排着队）') + (pl.reason ? '：' + pl.reason : '')
+          + (pl.error ? '\n上次失败：' + pl.error : '')));
+        if (pl.issues && pl.issues.length) parts.push(c.fold('backstage-issues', '上一次交付质检的问题', pre(pl.issues.join('\n'))));
+      }
+      if (b.cast.length) {
+        parts.push('<div class="ra-sub">待建档的新角色</div><p class="ra-note">剧本里新增的核心人物。写入时照参考条目（或模板库）的写法建档，写进去之后能在「设置 → 改动记录」里撤销。</p>'
+          + b.cast.map(function (item) {
+            var busy = item.status === 'writing';
+            return '<div class="ra-item"><div class="ra-item-main"><b>' + esc(item.name) + '</b> ' + badge(CAST_STATE[item.status] || item.status, item.status === 'failed' ? 'is-bad' : busy ? 'is-warn' : '')
+              + (item.role ? '<p>' + esc(item.role) + '</p>' : '') + (item.template ? '<p class="ra-note">参考条目：' + esc(item.template.book + ' / ' + item.template.entry) + '</p>' : '')
+              + (item.error ? '<p class="ra-note is-bad">' + esc(item.error) + '</p>' : '') + '</div><div class="ra-row">'
+              + button('cast-write', item.status === 'failed' ? '重试写入' : '写入世界书', item.id, 'is-small', busy) + button('cast-skip', '忽略', item.id, 'is-small is-ghost', busy) + '</div></div>';
+          }).join(''));
+      }
+      if (b.volumes.length) {
+        var RESULT = { tragedy_landed: '悲剧落地', player_escaped: '脱身', interrupted: '中断' };
+        parts.push(c.fold('backstage-volumes', '已结卷 · ' + b.volumes.length, pre(b.volumes.map(function (v) {
+          return '第 ' + v.no + ' 卷' + (v.title ? '《' + v.title + '》' : '') + ' · ' + (RESULT[v.result] || v.result) + (v.note ? '：' + v.note : '') + (v.seeds ? '\n  跨卷种子：' + v.seeds : '');
+        }).join('\n'))));
+      }
+      return '<div class="rk-backstage"><div class="ra-sub">后台剧本 · 第 ' + esc(b.volumeNo) + ' 卷</div>' + parts.join('')
+        + '<div class="rd-acts">' + button('backstage', '刷新后台剧本') + '</div></div>';
+    }
+    /* 取后台剧本（先过确认框）。来自黑幕面板的「查看后台剧本」时，面板那边已经确认过了。 */
+    async function loadBackstage() {
+      var k = kuro();
+      if (!k || typeof k.backstage !== 'function') return;
+      if (gate && !gate.unlocked() && !await gate.ask({ title: '查看后台剧本', note: BACKSTAGE_NOTE })) return;
+      var chat = view.chatKey(), data = await k.backstage();
+      if (view.chatKey() !== chat) return;
+      backstage = { chat: chat, data: data };
+      if (visible) paint();
     }
     function renderDetails(pkg, s) {
       var pane = $('#rk-detail');
@@ -244,7 +318,7 @@
       c.replaceBlock('rk-flow-body', flow(m), true);
       if (!dirty.config) c.replaceBlock('rk-config-body', config(m, s), true);
       if (!dirty.files) c.replaceBlock('rk-files-body', filesHtml(pkg), true);
-      c.replaceBlock('rk-data-body', dataHtml(), true);
+      c.replaceBlock('rk-data-body', dataHtml(pkg), true);
     }
     function hasAgent(steps) {
       return (steps || []).some(function (s) { return s.type === 'agent' || hasAgent(s.steps) || hasAgent(s.then) || hasAgent(s.else); });
@@ -266,7 +340,7 @@
         var pkg = api.get(selected), s = api.status(selected) || {};
         if (!pkg) return;
         var chat = view.chatKey();
-        if (activeChat !== chat) { activeChat = chat; cachedRuns = []; cachedData = {}; dirty.config = false; }
+        if (activeChat !== chat) { activeChat = chat; cachedRuns = []; cachedData = {}; dirty.config = false; backstage = null; }
         renderDetails(pkg, s);
         var serial = ++token;
         Promise.all([api.runs(selected), api.data(selected)]).then(function (parts) {
@@ -487,6 +561,23 @@
           bundle = modules.skillSchema.skeleton(name, title);
         }
         errors(api.validate(bundle, name)); await api.install(bundle, { name: name, overwrite: !!api.get(name) }); select(name); return;
+      }
+      if (action === 'skill-spoiler') {
+        if (gate && await gate.ask({ title: '查看会剧透的内容', note: DIRECTOR_NOTE })) paint();
+        return;
+      }
+      if (action === 'skill-backstage') { await loadBackstage(); return; }
+      if (action === 'skill-cast-write' || action === 'skill-cast-skip') {
+        var engine = kuro();
+        if (!engine) return;
+        if (action === 'skill-cast-write') {
+          var p = engine.writeCast(id);
+          loadBackstage().catch(function () { /* 刷新不了就等下一次 */ });
+          var written = await p;
+          say(written && written.ok ? '「' + written.name + '」已写入《' + written.book + '》' : '这一位没有写成');
+        } else { await engine.skipCast(id); say('已忽略'); }
+        await loadBackstage();
+        return;
       }
       if (action === 'skill-delete' || action === 'skill-restore' || action === 'skill-clear') {
         if (!armed(el)) return;

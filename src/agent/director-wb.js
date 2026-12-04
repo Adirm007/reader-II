@@ -127,14 +127,17 @@
   }
 
   /*
-   * spec: { character: { name, kind, brief, keywords }, template, outline, recent（最近正文的文本）, userName, preferences }
-   * 返回 [{ role, content }]。npc 用选中的模板；temp_event 用紧凑的小卡片（输出设置仍取模板的）。
+   * spec: { character: { name, kind, brief, keywords }, template, outline, recent（最近正文的文本）, userName, preferences,
+   *         reference: { name, content } 有参考条目时（npc 才有） }
+   * 返回 [{ role, content }]。npc 用选中的模板；有参考条目时【写法参考】换下【格式模板】与【生成指令】；temp_event 用紧凑的小卡片（输出设置仍取模板的）。
+   * outline 为 null 时不附大纲那一段（黑幕建档不给剧本）。
    */
   function buildEntryMessages(spec) {
     var core = modules.directorCore;
     var source = spec || {};
     var character = rec(source.character), template = source.template;
     var compact = character.kind === 'temp_event';
+    var reference = !compact && source.reference && str(source.reference.content).trim() ? source.reference : null;
     var output = template.output;
     var smart = output.strategyType === 'selective' && output.keywordMode === 'smart';
     var name = sanitizeName(character.name);
@@ -149,11 +152,12 @@
       '【生成对象】\n姓名：' + name + '\n类型：' + (compact ? '一次性的龙套 / 事件（只为眼下的局面服务）' : '会长期留在这个世界里的新角色')
         + (str(character.brief).trim() ? '\n导演给的要点：' + str(character.brief).trim() : '')
         + (Array.isArray(character.keywords) && character.keywords.length ? '\n聊天里可能出现的叫法：' + character.keywords.join('、') : ''),
-      '【生成指令】\n' + (compact ? '照格式模板写一张小卡片：只写前台看得见的东西，用具体内容替换占位符，不要输出 Markdown 代码块标记。' : template.generationInstruction),
-      '【条目名规则】\n' + (compact ? '用「名称」一栏的名字作为条目名。' : template.entryNameRule),
-      '【格式模板】\n' + (compact ? COMPACT_TEMPLATE : template.templateText),
-      '【参考资料 · 本卷大纲（已去掉后台实情）】\n' + (publicOutline(source.outline).trim() || '（没有）')
+      reference ? referenceBlock(str(reference.name), name, str(reference.content).trim())
+        : '【生成指令】\n' + (compact ? '照格式模板写一张小卡片：只写前台看得见的东西，用具体内容替换占位符，不要输出 Markdown 代码块标记。' : template.generationInstruction),
+      '【条目名规则】\n' + (compact ? '用「名称」一栏的名字作为条目名。' : template.entryNameRule)
     ];
+    if (!reference) parts.push('【格式模板】\n' + (compact ? COMPACT_TEMPLATE : template.templateText));
+    if (source.outline !== null) parts.push('【参考资料 · 本卷大纲（已去掉后台实情）】\n' + (publicOutline(source.outline).trim() || '（没有）'));
     if (str(source.recent).trim()) parts.push('【参考资料 · 最近的正文】\n' + str(source.recent).trim());
     if (smart) {
       parts.push(['【智能关键词规则】', output.keywordRule || DEFAULT_KEYWORD_RULE,
@@ -163,6 +167,130 @@
       '严格依照模板填好的正文放在 <reader_content> 与 </reader_content> 中。',
       smart ? '必须同时输出关键词标签。' : '不要输出关键词标签。', '除这些标签及其内容外不要输出解释。'].join('\n'));
     return [{ role: 'system', content: system }, { role: 'user', content: parts.join('\n\n') }];
+  }
+
+  /* ---------- 照已有角色条目的写法建档（导演与黑幕共用） ---------- */
+
+  /*
+   * 参考条目里的外部资源（外链图片音视频、外链样式与脚本、裸 URL、会被正则换成外部资源的片段）一律去掉，其余原样保留，EJS 与宏都不动。
+   * 去掉的地方先放一个占位记号，最后逐行收拾：某一行去掉东西之后只剩「字段名：」，整行删掉。
+   */
+  var EXT_TAGS = 'img|audio|video|source|link|script|iframe|embed|object';
+  var VOID_TAGS = { img: true, source: true, link: true, embed: true };
+  var EXT_ATTR = /\b(?:src|href|srcset|poster|data)\s*=\s*["']?\s*(?:https?:)?\/\//i;
+  var EXT_TAG_RE = new RegExp('<(?:' + EXT_TAGS + ')\\b', 'i');
+  var CUT = String.fromCharCode(0);
+
+  /* 一条正则的替换串会不会引出外部资源：含外链，或含上面那几种标签。 */
+  function externalReplacement(text) {
+    var s = str(text);
+    return /https?:\/\//i.test(s) || EXT_ATTR.test(s) || EXT_TAG_RE.test(s);
+  }
+
+  /* 酒馆正则的查找串（「/式子/标志」或纯文本）→ 全局匹配的 RegExp；写坏了的返回 null。 */
+  function findRegExp(raw) {
+    var s = str(raw);
+    if (!s) return null;
+    var m = /^\/([\s\S]+)\/([a-z]*)$/i.exec(s);
+    try {
+      if (m) {
+        var flags = m[2].replace(/[^dgimsuy]/g, '').split('').filter(function (f, i, a) { return a.indexOf(f) === i && f !== 'g'; }).join('');
+        return new RegExp(m[1], flags + 'g');
+      }
+      return new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
+    } catch (error) { return null; }
+  }
+
+  /* 属性指向外链的元素：成对的连同内容一起去掉，单个的只去标签。 */
+  function dropExternalTags(text) {
+    var re = new RegExp('<(' + EXT_TAGS + ')\\b[^>]*>', 'gi'), out = '', last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index < last || !EXT_ATTR.test(m[0])) continue;
+      var tag = m[1].toLowerCase(), end = m.index + m[0].length;
+      if (!VOID_TAGS[tag] && !/\/\s*>$/.test(m[0])) {
+        var close = new RegExp('</' + tag + '\\s*>', 'ig');
+        close.lastIndex = end;
+        var found = close.exec(text);
+        if (found) end = found.index + found[0].length;
+      }
+      out += text.slice(last, m.index) + CUT;
+      last = end;
+      re.lastIndex = end;
+    }
+    return out + text.slice(last);
+  }
+
+  /* finds：卡内与全局正则里启用中、替换串会引出外部资源的那些查找式（externalFinds 给出）。 */
+  function stripExternal(text, finds) {
+    var out = str(text).replace(/\r\n?/g, '\n');
+    (Array.isArray(finds) ? finds : []).forEach(function (re) {
+      try { re.lastIndex = 0; out = out.replace(re, function (all) { return all ? CUT : all; }); } catch (error) { /* 这一条不认 */ }
+    });
+    out = dropExternalTags(out);
+    out = out.replace(/url\(\s*["']?\s*(?:https?:)?\/\/[^)]*\)/gi, CUT).replace(/@import\b[^;\n]*;?/gi, CUT);
+    out = out.replace(/https?:\/\/[^\s"'<>()（）]+/gi, CUT);
+    return out.split('\n').map(function (line) {
+      if (line.indexOf(CUT) < 0) return line;
+      var kept = line.split(CUT).join('').replace(/\s+$/, '');
+      return /^\s*(?:[-*•]\s*)?[^:：\s][^:：]{0,40}[:：]\s*(?:""|'')?\s*$/.test(kept) || !kept.trim() ? null : kept;
+    }).filter(function (line) { return line !== null; }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  /*
+   * EJS 语法检查：标记成对（<%、<%=、<%-、<%_、<%# 与 %>、-%>、_%>），再照 EJS 的编译方式把脚本片段拼成异步函数体，只编译、不执行。
+   * 返回 { ok, error }。宿主不许动态编译（内容安全策略）时只查标记。
+   */
+  function lineAt(text, index) { return str(text).slice(0, index).split('\n').length; }
+  function checkEjs(text) {
+    var src = str(text), body = [], pos = 0;
+    if (src.indexOf('<%') < 0 && src.indexOf('%>') < 0) return { ok: true, error: '' };
+    while (pos < src.length) {
+      var open = src.indexOf('<%', pos), close = src.indexOf('%>', pos);
+      if (close >= 0 && (open < 0 || close < open)) {
+        if (src.charAt(close - 1) === '%') { pos = close + 2; continue; }
+        return { ok: false, error: '第 ' + lineAt(src, close) + ' 行有一个没有开头的「%>」' };
+      }
+      if (open < 0) { body.push('; __append(' + JSON.stringify(src.slice(pos)) + ')\n'); break; }
+      if (open > pos) body.push('; __append(' + JSON.stringify(src.slice(pos, open)) + ')\n');
+      if (src.charAt(open + 2) === '%') { body.push('; __append("<%")\n'); pos = open + 3; continue; }
+      var end = src.indexOf('%>', open + 2), again = src.indexOf('<%', open + 2);
+      if (end < 0) return { ok: false, error: '第 ' + lineAt(src, open) + ' 行的「<%」没有收尾的「%>」' };
+      if (again >= 0 && again < end) return { ok: false, error: '第 ' + lineAt(src, open) + ' 行的「<%」还没收尾，第 ' + lineAt(src, again) + ' 行又开了一个' };
+      var inner = src.slice(open + 2, end).replace(/[-_]$/, ''), mark = inner.charAt(0);
+      if (mark === '=' || mark === '-') body.push('; __append(' + inner.slice(1) + ')\n');
+      else if (mark !== '#') body.push((mark === '_' ? inner.slice(1) : inner) + '\n');
+      pos = end + 2;
+    }
+    try {
+      var AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      AsyncFunction('__append', body.join(''));
+    } catch (error) {
+      if (error && error.name === 'SyntaxError') return { ok: false, error: '脚本编译不过：' + str(error.message) };
+    }
+    return { ok: true, error: '' };
+  }
+
+  /* 参考条目的设置照搬：位置、深度、顺序、触发策略、概率、递归（关键词、名字、正文、过滤器不透传）。写到哪本书、条目名规则仍取模板库的。 */
+  function referenceTemplate(base, entry) {
+    var st = rec(entry.strategy), pos = rec(entry.position), rc = rec(entry.recursion);
+    var output = normalizeOutput({
+      targetWorldbook: base.output.targetWorldbook, strategyType: st.type, positionType: pos.type, role: pos.role, depth: pos.depth, order: pos.order,
+      probability: entry.probability, scanDepth: st.scan_depth, keywordMode: 'smart', keywordRule: base.output.keywordRule,
+      preventIncoming: rc.prevent_incoming, preventOutgoing: rc.prevent_outgoing,
+      passthroughSettings: sanitizeSettings({ strategy: st, position: pos, probability: entry.probability, recursion: rc }, true)
+    });
+    return { id: base.id, name: base.name, templateText: '', generationInstruction: base.generationInstruction, entryNameRule: base.entryNameRule, output: output, builtin: false };
+  }
+
+  /* 【写法参考】：有参考条目时换下【格式模板】与【生成指令】两段。参考条目里没有 EJS 时不提 EJS。 */
+  function referenceBlock(refName, newName, content) {
+    var lines = ['【写法参考】',
+      '下面是世界书里已有角色「' + refName + '」的条目原文。它是另一个人的完整条目，不是填空模板。照它的写法为「' + newName + '」写一份新条目：',
+      '- 字段、顺序、层级、篇幅和语气都与它一致；具体内容全部换成新角色自己的。'];
+    if (/<%/.test(content)) {
+      lines.push('- 它用到的 EJS（例如按好感度分段的表现、往变量里注入技能），照同样的结构给新角色写，变量路径按它的命名规律换成新角色的。新角色的变量可能还不存在，EJS 读不到值时，要落到合理的默认分支。');
+    }
+    return lines.join('\n') + '\n\n' + content;
   }
 
   function stripFences(raw) { return str(raw).replace(/^\s*```[a-z0-9_-]*\s*/i, '').replace(/\s*```\s*$/, '').trim(); }
@@ -188,9 +316,9 @@
     return { entryName: entryName, content: content, primary: lines(tag('reader_primary_keywords')), secondary: lines(tag('reader_secondary_keywords')) };
   }
 
-  /* 模板的输出设置 + 模型写出的正文 → 酒馆助手形状的世界书条目。marker 是 extra.reader_ii_director 里的记号。 */
-  function buildEntry(template, parsed, marker, hints) {
-    return fromTemplate(template, parsed, [marker.name].concat(hints || []), EXTRA_KEY, {
+  /* 模板的输出设置 + 模型写出的正文 → 酒馆助手形状的世界书条目。marker 是 extra.<markerKey>（默认 reader_ii_director）里的记号。 */
+  function buildEntry(template, parsed, marker, hints, markerKey) {
+    return fromTemplate(template, parsed, [marker.name].concat(hints || []), markerKey || EXTRA_KEY, {
       v: 1, chatKey: str(marker.chatKey), volumeId: str(marker.volumeId), floorAnchor: Number(marker.floorAnchor) || 0,
       roleKind: marker.roleKind === 'temp_event' ? 'temp_event' : 'npc', name: str(marker.name)
     });
@@ -230,8 +358,8 @@
     });
   }
 
-  function markerOf(entry) {
-    var mark = rec(rec(entry && entry.extra)[EXTRA_KEY]);
+  function markerOf(entry, markerKey) {
+    var mark = rec(rec(entry && entry.extra)[markerKey || EXTRA_KEY]);
     return mark.v ? mark : null;
   }
 
@@ -417,9 +545,13 @@
 
   /* ---------- 导演那一份 ---------- */
 
-  /* deps: { vfs, permissions, journal } */
+  /*
+   * deps: { vfs, permissions, journal }。黑幕的新角色建档用同一套，另给：
+   *   markerKey（条目上的记号，默认 reader_ii_director）、titles（改动记录的标题）、rename(name, taken)（书里已有同名条目时的新名字）。
+   */
   function createDirectorWorldbook(env, kit, llm, deps) {
     var core = modules.directorCore;
+    var markerKey = deps.markerKey || EXTRA_KEY;
 
     function permissions() { return typeof deps.permissions === 'function' ? deps.permissions() : deps.permissions; }
 
@@ -435,13 +567,13 @@
     }
 
     var gov = createWorldbookGovernance(kit, {
-      vfs: deps.vfs, journal: deps.journal || null, markerKey: EXTRA_KEY, permit: checkPermission,
-      rename: function (name, taken) {
+      vfs: deps.vfs, journal: deps.journal || null, markerKey: markerKey, permit: checkPermission,
+      rename: deps.rename || function (name, taken) {
         var alternative = name + '（导演建档）', final = alternative;
         for (var n = 2; taken[final]; n += 1) final = alternative + n;
         return final;
       },
-      titles: { write: function (name) { return '导演 · 新角色建档：' + name; }, triage: '导演 · 完结分流：停用本卷的一次性条目', restore: '导演 · 恢复上次归档：重新启用条目' }
+      titles: deps.titles || { write: function (name) { return '导演 · 新角色建档：' + name; }, triage: '导演 · 完结分流：停用本卷的一次性条目', restore: '导演 · 恢复上次归档：重新启用条目' }
     });
 
     /* 这个聊天是不是已经给这位角色建过档。 */
@@ -449,33 +581,87 @@
       var entries = await gov.readBook(book);
       if (!entries) return null;
       return entries.filter(function (entry) {
-        var mark = markerOf(entry);
+        var mark = markerOf(entry, markerKey);
         return mark && mark.chatKey === chatKey && mark.name === name;
       })[0] || null;
     }
 
+    /* 卡内与全局正则里启用中、替换串会引出外部资源的查找式（regex:/card、regex:/global）。读不到的跳过。 */
+    async function externalFinds() {
+      var vfs = deps.vfs, found = [];
+      if (!vfs || typeof vfs.list !== 'function' || typeof vfs.readText !== 'function') return found;
+      var scopes = ['card', 'global'];
+      for (var s = 0; s < scopes.length; s += 1) {
+        var listing = null;
+        try { listing = await vfs.list('regex:/' + scopes[s], { offset: 0, limit: 2000 }); } catch (error) { listing = null; }
+        var items = listing && Array.isArray(listing.items) ? listing.items : [];
+        for (var i = 0; i < items.length; i += 1) {
+          var base = 'regex:/' + scopes[s] + '/' + enc(items[i].name);
+          try {
+            var meta = JSON.parse(await vfs.readText(base + '/meta.json') || '{}');
+            if (meta.enabled === false || meta.disabled === true) continue;
+            if (!externalReplacement(await vfs.readText(base + '/replace.html'))) continue;
+            var re = findRegExp(await vfs.readText(base + '/find.txt'));
+            if (re) found.push(re);
+          } catch (error) { /* 这一条读不出来就不管它 */ }
+        }
+      }
+      return found;
+    }
+
     /*
-     * 让模型写出一个条目（不落盘）。spec 同 buildEntryMessages，另有 signal、maxTokens、timeoutMs、volumeId、chatKey、floorAnchor。
-     * 返回 { entry, book, template, leaks }。
+     * 参考条目（template: { book, entry }）→ { template（照它的设置）, reference: { name, content（去掉外部资源）} }。
+     * 书或条目找不到、正文是空的，返回 null：调用方退回模板库。
+     */
+    async function resolveReference(ref, base) {
+      var wanted = core ? core.templateRef(ref) : null;
+      if (!wanted || !base) return null;
+      var entries = null;
+      try { entries = await gov.readBook(wanted.book); } catch (error) { entries = null; }
+      var hit = (entries || []).filter(function (item) { return str(item && item.name).trim() === wanted.entry; })[0];
+      if (!hit || !str(hit.content).trim()) return null;
+      var content = stripExternal(hit.content, await externalFinds());
+      if (!content) return null;
+      return { template: referenceTemplate(base, hit), reference: { name: wanted.entry, content: content } };
+    }
+
+    /*
+     * 让模型写出一个条目（不落盘）。spec 同 buildEntryMessages，另有 signal、maxTokens、timeoutMs、volumeId、chatKey、floorAnchor，以及：
+     *   kind / generationId   用哪一路模型（默认导演的：npc 用总导演，temp_event 用场记）；
+     *   guard(text) → 问题    额外的正文检查（黑幕面具期的防泄露），返回非空就带着问题打回重写；
+     *   maxRevisions          打回重写的次数（默认沿用导演的自动打回上限）。
+     * npc 有参考条目（character.template）时照它的写法写，并做 EJS 语法检查。返回 { entry, book, template, leaks, reference }。
      */
     async function draftEntry(spec) {
       var template = spec.template || gov.pickTemplate(spec.templateId);
       if (!template) throw new Error('没有可用的条目模板：请先在读者大厅的「条目模仿」里建一份模板');
       var character = rec(spec.character);
       var roleKind = character.kind === 'temp_event' ? 'temp_event' : 'npc';
-      var messages = buildEntryMessages(Object.assign({}, spec, { template: template }));
-      var reply = await llm.chatTask({
-        kind: roleKind === 'temp_event' ? 'director_judge' : 'director', messages: messages, signal: spec.signal,
-        maxTokens: spec.maxTokens, timeoutMs: spec.timeoutMs, retries: 1, cacheMs: 600000, generationId: 'reader-director-entry'
-      });
-      var parsed = parseEntryReply(reply, character.name, roleKind);
+      var ref = roleKind === 'npc' && character.template ? await resolveReference(character.template, template) : null;
+      if (ref) template = ref.template;
+      var messages = buildEntryMessages(Object.assign({}, spec, { template: template, reference: ref ? ref.reference : null }));
+      var limit = spec.maxRevisions != null ? Math.max(0, int(spec.maxRevisions, 0)) : (modules.DIRECTOR_MAX_REVISIONS || 0);
+      var parsed = null;
+      for (var round = 0; ; round += 1) {
+        var reply = await llm.chatTask({
+          kind: spec.kind || (roleKind === 'temp_event' ? 'director_judge' : 'director'), messages: messages, signal: spec.signal,
+          maxTokens: spec.maxTokens, timeoutMs: spec.timeoutMs, retries: 1, cacheMs: 600000, generationId: spec.generationId || 'reader-director-entry'
+        });
+        parsed = parseEntryReply(reply, character.name, roleKind);
+        var problem = '';
+        if (ref) { var ejs = checkEjs(parsed.content); if (!ejs.ok) problem = 'EJS 语法检查没有通过：' + ejs.error; }
+        if (!problem && typeof spec.guard === 'function') problem = str(spec.guard(parsed.content));
+        if (!problem) break;
+        if (round >= limit) throw new Error(problem);
+        messages = messages.concat([{ role: 'assistant', content: str(reply) }, { role: 'user', content: '【条目检查未通过】' + problem + '\n请修正后按强制输出协议重新输出完整条目。' }]);
+      }
       /* 写出来的正文再比一遍后台实情：沾了的句子拿掉。 */
       var checked = core && spec.outline ? core.removeLeaks(parsed.content, spec.outline) : { text: parsed.content, leaks: 0 };
       parsed.content = checked.text;
       var entry = buildEntry(template, parsed, {
         chatKey: spec.chatKey, volumeId: spec.volumeId, floorAnchor: spec.floorAnchor, roleKind: roleKind, name: sanitizeName(character.name)
-      }, character.keywords);
-      return { entry: entry, book: template.output.targetWorldbook, template: template, leaks: checked.leaks };
+      }, character.keywords, markerKey);
+      return { entry: entry, book: template.output.targetWorldbook, template: template, leaks: checked.leaks, reference: ref ? ref.reference.name : '' };
     }
 
     /*
@@ -483,7 +669,7 @@
      * 返回 { ok, skipped, book, name, uid, runId, mounted, notes }；权限不允许时抛错（error.code: permission_denied / needs_confirm）。
      */
     async function writeEntry(spec) {
-      var mark = markerOf(spec.entry) || {};
+      var mark = markerOf(spec.entry, markerKey) || {};
       var result = await gov.writeEntry({ book: text(spec.book, 120) || DEFAULT_BOOK, entry: spec.entry, confirmed: spec.confirmed, mount: spec.mount,
         match: { chatKey: mark.chatKey, name: mark.name }, skippedNote: '这位角色在这个聊天里已经建过档，没有重复写入' });
       return { ok: result.ok, skipped: result.skipped, book: result.book, name: result.name, uid: result.uid, runId: result.runId, mounted: result.mounted, notes: result.notes };
@@ -526,7 +712,8 @@
   modules.directorWorldbook = {
     LIBRARY_KEY: LIBRARY_KEY, DEFAULT_TEMPLATE_ID: DEFAULT_TEMPLATE_ID, DEFAULT_BOOK: DEFAULT_BOOK, EXTRA_KEY: EXTRA_KEY, COMPACT_TEMPLATE: COMPACT_TEMPLATE,
     fromTemplate: fromTemplate, findMarked: findMarked, normalizeTemplate: normalizeTemplate, readLibrary: readLibrary, publicOutline: publicOutline,
-    buildEntryMessages: buildEntryMessages, parseEntryReply: parseEntryReply, buildEntry: buildEntry, markerOf: markerOf, sanitizeName: sanitizeName
+    buildEntryMessages: buildEntryMessages, parseEntryReply: parseEntryReply, buildEntry: buildEntry, markerOf: markerOf, sanitizeName: sanitizeName,
+    stripExternal: stripExternal, externalReplacement: externalReplacement, findRegExp: findRegExp, checkEjs: checkEjs, referenceTemplate: referenceTemplate
   };
   modules.createWorldbookGovernance = createWorldbookGovernance;
   modules.createDirectorWorldbook = createDirectorWorldbook;
