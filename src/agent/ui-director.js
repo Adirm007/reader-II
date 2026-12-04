@@ -517,7 +517,7 @@
         + numberField('judgeMaxTokens', '场记回复上限（tokens）', settings.judgeMaxTokens, 512, 16384, 128)
         + numberField('timeoutSec', '请求超时（秒）', Math.round(settings.timeoutMs / 1000), 20, 900)
         + selectField('cfg.floatMode', '状态浮窗', [['all', '显示全部后台任务'], ['major', '只显示编纲、重构、归档']], settings.floatMode)
-        + selectField('cfg.wbPolicy', '新角色建档', [['preview', '列出来等我点写入'], ['auto', '权限允许时自动写入'], ['none', '不建档']], settings.wbPolicy)
+        + selectField('cfg.wbPolicy', '新增角色写入世界书', [['auto', '定稿后自动写入'], ['preview', '列出来等我点写入'], ['none', '不建档']], settings.wbPolicy)
         + selectField('cfg.wbTemplateId', '角色条目模板', [['', '模板库的默认模板']].concat(templates.map(function (item) { return [item.id, item.name + (item.builtin ? '（内置）' : '') + ' → ' + item.targetWorldbook]; })), settings.wbTemplateId)
         + '</div>'
         + '<p class="ra-note">总导演流式接收：请求超时按「连续多久没有收到新数据」计，模型一直在思考或输出就不会被掐断（另有 6 倍超时、至少 30 分钟的总时长上限）；通道不支持流式时仍是整次请求的总时长。</p>'

@@ -1123,23 +1123,26 @@ async function main() {
     }
   });
 
-  await step('黑幕工作状态：牌子默认上浮窗、失败牌带「重试」、Skill 页开关能关掉浮窗；面板状态条写进度与用时，只就地改字', async () => {
+  await step('黑幕工作状态：悬浮球不在时牌子上浮窗、在时不重复挂，失败牌带「重试」、Skill 页开关能关掉浮窗；面板状态条写进度与用时，只就地改字', async () => {
     const R = window.ReaderII, jobs = R.jobs, runtime = R.skills, ui = R.agent, dock = R.packUi, M = window.__ReaderIIModules;
+    const vars = window.SillyTavern.getContext().chatMetadata.variables || (window.SillyTavern.getContext().chatMetadata.variables = {}), oldPersona = vars.dream_persona;
     const row = (id) => floatNode()?.querySelector(`.rf-job[data-job="${id}"]`);
     const unit = (name) => document.querySelector(`#reader-pack-dock .rp-pack[data-pack="${name}"]`);
     const open = [];
     let preview = null;
     try {
-      /* 一、Skill 页配置里有「工作状态浮窗」开关，默认开。 */
+      /* 一、Skill 页配置里有「工作状态浮窗」开关，默认开；「新增核心角色自动写入世界书」默认开。 */
       ui.open('skills', 'kuromaku-game');
       const sw = await until(() => $('#rk-config-body [data-k="param.statusFloat"]'), 'Skill 页配置里的「工作状态浮窗」开关');
       assert(sw.checked, '「工作状态浮窗」默认开');
+      assert($('#rk-config-body [data-k="param.autoCast"]')?.checked, '「新增核心角色自动写入世界书」默认开');
       ui.close();
-      /* 二、浮窗：黑幕的牌子默认上浮窗、阶段跟着进度变；失败的留着带「重试」，点得动。 */
+      /* 二、悬浮球不在页面上（上一步收起了）：黑幕的牌子上浮窗、阶段跟着进度变；失败的留着带「重试」，点得动。 */
+      assert(!unit('kuromaku-game'), '这一步开始时黑幕的悬浮球应是收起的');
       let retried = 0;
       const card = jobs.start({ owner: 'kuromaku-game', kind: 'planner', title: '书页茶席 · 后台推演', stage: '正在推演剧情（等待模型回应） · 0 秒', level: 'major' });
       open.push(card);
-      await until(() => row(card.id), '黑幕的牌子默认出现在状态浮窗');
+      await until(() => row(card.id), '悬浮球不在时黑幕的牌子出现在状态浮窗');
       card.update({ stage: '正在推演剧情（已思考 1,234 字） · 3 秒' });
       await until(() => /已思考 1,234 字/.test(row(card.id)?.querySelector('.rf-stage')?.textContent || ''), '阶段跟着流式进度变');
       card.fail('模型响应超时（连续 180 秒没有收到新数据）', { keep: true, actions: [{ id: 'retry', label: '重试', run: () => { retried += 1; jobs.dismiss(card.id); } }] });
@@ -1148,17 +1151,27 @@ async function main() {
       if (window.__smokeShot) await window.__smokeShot('float-work-failed');
       again.click();
       await until(() => retried === 1 && !row(card.id), '点「重试」后撤掉失败牌');
-      /* 三、把黑幕的「工作状态浮窗」关掉：它的牌子不上浮窗，别的包照常；再打开又出现。 */
-      await runtime.configure('kuromaku-game', { statusFloat: false });
-      const quiet = jobs.start({ owner: 'kuromaku-game', kind: 'patrol', title: '书页茶席 · 后台整理', stage: '正在整理第 3 楼', level: 'minor' });
+      /* 三、悬浮球在页面上：黑幕的牌子不在浮窗里重复挂（球与面板写着同样的状态），别的包照常；球收起后又挂回来。 */
       const other = jobs.start({ owner: 'smoke-other-pack', kind: 'x', title: '别的包 · 冒烟', stage: '进行中', level: 'minor' });
-      open.push(quiet, other);
+      open.push(other);
+      vars.dream_persona = 'kuromaku';
+      dock.setShown('kuromaku-game', true);
+      await until(() => unit('kuromaku-game'), '黑幕的悬浮球在页面上（读者没开时是灰球）', 4000);
+      const dup = jobs.start({ owner: 'kuromaku-game', kind: 'patrol', title: '书页茶席 · 后台整理', stage: '正在整理第 3 楼', level: 'minor' });
+      open.push(dup);
       await until(() => row(other.id), '别的包的牌子照常上浮窗');
-      assert(!row(quiet.id), '关掉「工作状态浮窗」后黑幕的牌子不上浮窗');
+      await sleep(120);
+      assert(!row(dup.id), '悬浮球在页面上时黑幕的牌子不在浮窗里重复挂');
+      dock.setShown('kuromaku-game', false);
+      await until(() => !unit('kuromaku-game') && row(dup.id), '悬浮球收起后黑幕的牌子挂回浮窗');
+      /* 四、把黑幕的「工作状态浮窗」关掉：球不在也不挂，别的包照常；再打开又出现。 */
+      await runtime.configure('kuromaku-game', { statusFloat: false });
+      await until(() => !row(dup.id), '关掉「工作状态浮窗」后黑幕的牌子撤下');
+      assert(row(other.id), '别的包的牌子照常');
       await runtime.configure('kuromaku-game', { statusFloat: true });
-      await until(() => row(quiet.id), '开关打开后黑幕的牌子又出现');
+      await until(() => row(dup.id), '开关打开后黑幕的牌子又出现');
 
-      /* 四、面板状态条（面具期的茶会皮，接一个假引擎）：写着在做什么、用了多久；进度变了只就地改字；失败写原因、带「重试」。 */
+      /* 五、面板状态条（面具期的茶会皮，接一个假引擎）：写着在做什么、用了多久；进度变了只就地改字；失败写原因、带「重试」。 */
       let work = { state: 'running', title: '书页茶席 · 后台推演', stage: '正在推演剧情（已思考 1,234 字）', since: Date.now() - 23000, more: 0, reason: '', at: 0, streak: 0, limit: 3, paused: false, retry: false, last: '' };
       let workers = [], listeners = [], retries = 0;
       const ping = () => workers.slice().forEach((fn) => fn('work'));
@@ -1193,6 +1206,8 @@ async function main() {
     } finally {
       for (const job of open) { try { job.done('冒烟收尾'); } catch { /* ignore */ } }
       try { await runtime.configure('kuromaku-game', { statusFloat: true }); } catch { /* ignore */ }
+      try { dock.setShown('kuromaku-game', false); } catch { /* ignore */ }
+      if (oldPersona === undefined) delete vars.dream_persona; else vars.dream_persona = oldPersona;
       if (preview) preview.dispose();
       ui.open('director');
     }
@@ -1256,7 +1271,10 @@ async function main() {
 
 if (params.get('auto') === '1') main();
 
-/* 从改造前真浏览器里的四张导演卡片逐字节录得。独立浏览器上下文固定空闲状态。 */
+/*
+ * 从改造前真浏览器里的四张导演卡片逐字节录得。独立浏览器上下文固定空闲状态。
+ * 12-04 重录：配置卡「新增角色写入世界书」的默认值改成「定稿后自动写入」、选项文字跟着改（用户定）；只把这一处换回旧版时仍是原来的摘要 8468af3c…。
+ */
 if (params.has('director-golden')) (async () => {
   await step('导演页 HTML 金样', async () => {
     await until(() => window.ReaderII?.ready, '主包');
@@ -1266,7 +1284,7 @@ if (params.has('director-golden')) (async () => {
     const html = Array.from(document.querySelectorAll('[data-pane="director"] .ra-card[id^="rd-"]'), node => node.outerHTML).join('');
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(html));
     const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
-    assert(digest === '8468af3c81f19b9f4f7ddcf7cdadc3bbfb3f166cd762af6737e89139d9087867', digest);
+    assert(digest === 'dbacb195fcd2a866c9bcb221044725569fa80aacb7fc61318c56f4f68ca49271', digest);
   });
   document.title = report().length ? 'SMOKE FAIL 1/1' : 'SMOKE PASS 1/1';
 })();

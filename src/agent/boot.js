@@ -154,7 +154,13 @@
     function promptRuntime() { var core = resolveCore(); return core && core.prompt || null; }
     /* 浮窗每次重画都要问一遍，所以只读运行时存着的账号级设置（Skill 页配置默认就存在这里），不走 status() 那一整套。 */
     function packFloatOff(name) {
-      try { var all = runtime.getSettings().settings, row = all && all[name]; return !!row && row.statusFloat === false; } catch (error) { return false; }
+      try {
+        var all = runtime.getSettings().settings, row = all && all[name];
+        if (row && typeof row.statusFloat === 'boolean') return row.statusFloat === false;
+        /* 没存过：照包清单里的默认值。 */
+        var item = runtime.get(name), rows = item && item.manifest && item.manifest.settings || [];
+        return rows.some(function (r) { return r.key === 'statusFloat' && r.default === false; });
+      } catch (error) { return false; }
     }
     var runtime = modules.createSkillRuntime({ env: env, kit: kit, llm: llm, vfs: vfs, agent: agent, registry: registry, journal: journal,
       jobs: jobs, prompt: promptRuntime, open: function (name) { if (ui) ui.open('skills', name); }, privateFiles: kuromakuFiles });
@@ -172,7 +178,7 @@
     try {
       /*
        * files：私有存取口（剧本、快照、编局断点都在这里）；vfs 只用来写世界书（新角色建档，经权限与改动记录）。
-       * director().planningKit() 给剧本编局借总导演的只读工具、勘察材料与工具轮数设置；建档策略与条目模板也跟导演同一个设置。
+       * director().planningKit() 给剧本编局借总导演的只读工具、勘察材料与工具轮数设置；条目模板跟导演同一个设置，自动写入是黑幕自己的开关（autoCast）。
        */
       kuromaku = modules.createKuromaku(env, kit, llm, {
         vfs: vfs, files: kuromakuFiles, jobs: jobs, runtime: runtime, registry: registry, core: resolveCore, onHost: runtime.onHost,
@@ -212,9 +218,12 @@
         /* 助手窗口正停在导演页时不重复显示：那一页自己就有完整的进度与日志。 */
         isSuppressed: function (job) { return ui.isOpen() && ui.currentTab() === 'director' && ui.skillOwner() === job.owner; },
         getTheme: function () { return ui.theme(); },
-        /* 行为包在自己的设置里把「工作状态浮窗」（statusFloat，黑幕默认开）关了：它的牌子不上浮窗（Skill 页与面板照常有状态）。导演不受影响。 */
+        /*
+         * 行为包的牌子：它自己的悬浮球就在页面上时不挂（球与面板写着同样的状态，再挂一张是重复，12-04 用户定）；
+         * 球不在（面板显隐关着、这个聊天没在用）时照挂，除非它的「工作状态浮窗」（statusFloat，默认开）关了。导演不受影响。
+         */
         getMode: function (job) {
-          if (job.owner !== 'director' && packFloatOff(job.owner)) return 'off';
+          if (job.owner !== 'director' && (packFloatOff(job.owner) || packDock && typeof packDock.onScreen === 'function' && packDock.onScreen(job.owner))) return 'off';
           return director && job.owner === 'director' ? director.getSettings().floatMode : runtime.getSettings().floatMode;
         }
       });
@@ -224,6 +233,8 @@
     /* 行为包的悬浮球与面板（ui-packs.js）：通用包走默认排布或它自带的 ui/ 前端；黑幕登记自己的原生前端（童话茶会 / 黑白棋盘）。 */
     try {
       packDock = modules.createPackDock(env, kit, { runtime: runtime, vfs: vfs, jobs: jobs, open: function (name) { if (ui) ui.open('skills', name); } });
+      /* 某个包的悬浮球出现或收起：状态浮窗跟着决定挂不挂它的牌子（见上面的 getMode）。 */
+      if (jobFloat && typeof packDock.on === 'function') packDock.on(function () { jobFloat.sync(); });
     } catch (error) { env.console.warn('[ReaderII] 行为包前端启动失败', error); }
     try { if (kuromaku && packDock) kuromakuPanel = modules.createKuromakuPanel(env, kit, kuromaku, packDock, { spoiler: spoiler }); } catch (error) { env.console.warn('[ReaderII] 黑幕面板启动失败', error); }
 

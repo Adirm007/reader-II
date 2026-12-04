@@ -4,9 +4,9 @@
   "requires": [],
   "optional": [],
   "generate_interceptor": "readerIISkillInterceptor",
-  "js": "index.js?v=4.1.0-alpha.40",
+  "js": "index.js?v=4.1.0-alpha.41",
   "author": "Adirm007",
-  "version": "4.1.0-alpha.40",
+  "version": "4.1.0-alpha.41",
   "homePage": "https://github.com/Adirm007/reader-II",
   "auto_update": false
 }

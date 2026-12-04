@@ -40,7 +40,8 @@
     injectEvery: 1,           /* 每几个回合注入一次简报 */
     patrolEvery: 1,           /* 每几个回合巡检一次 */
     planMode: 'auto',         /* 仅保留 auto：一轮连贯编纲，工作途中随时自由插话 */
-    wbPolicy: 'preview',      /* 新角色建档：preview 列出来等用户点 ｜ auto 权限允许时直接写 ｜ none 不建档 */
+    wbPolicy: 'auto',         /* 新角色建档：auto 定稿后直接写进世界书（默认）｜ preview 列出来等用户点 ｜ none 不建档 */
+    wbPolicyV: 2,             /* 存下的 wbPolicy 是哪一版的默认值之后写的（见 normalizeSettings） */
     wbTemplateId: '',         /* 角色条目用哪份模板；空 = 模板库的默认模板 */
     autoArchive: false,       /* 满足完结条件后不等用户确认，直接归档 */
     floatMode: 'all',         /* 状态浮窗：all 全部后台任务 ｜ major 只显示编纲、重构、归档这类大活 */
@@ -59,14 +60,22 @@
   function str(value) { return value == null ? '' : String(value); }
   function clip(text, max) { var source = str(text).trim(); return source.length > max ? source.slice(0, Math.max(0, max - 1)) + '…' : source; }
 
+  /*
+   * 建档策略的默认值 12-04 从 preview 改成了 auto（用户定）。在这之前存下的 preview 多半只是当时的默认值，读的时候按 auto；
+   * 之后存的设置都带 wbPolicyV，照存的来（用户再改回 preview 就是 preview）。
+   */
+  var WB_POLICY_V = DEFAULT_SETTINGS.wbPolicyV;
   function normalizeSettings(raw) {
     var s = isObject(raw) ? raw : {};
+    var policy = oneOf(['preview', 'auto', 'none'], s.wbPolicy, DEFAULT_SETTINGS.wbPolicy);
+    if (policy === 'preview' && s.wbPolicyV !== WB_POLICY_V) policy = 'auto';
     return {
       enabled: s.enabled === true,
       injectEvery: clampInt(s.injectEvery, 1, 20, DEFAULT_SETTINGS.injectEvery),
       patrolEvery: clampInt(s.patrolEvery, 1, 20, DEFAULT_SETTINGS.patrolEvery),
       planMode: 'auto',
-      wbPolicy: oneOf(['preview', 'auto', 'none'], s.wbPolicy, DEFAULT_SETTINGS.wbPolicy),
+      wbPolicy: policy,
+      wbPolicyV: WB_POLICY_V,
       wbTemplateId: typeof s.wbTemplateId === 'string' ? s.wbTemplateId.trim().slice(0, 120) : '',
       autoArchive: s.autoArchive === true,
       floatMode: oneOf(['all', 'major'], s.floatMode, DEFAULT_SETTINGS.floatMode),

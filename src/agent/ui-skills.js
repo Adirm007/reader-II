@@ -270,7 +270,7 @@
         if (pl.issues && pl.issues.length) parts.push(c.fold('backstage-issues', '上一次交付质检的问题', pre(pl.issues.join('\n'))));
       }
       if (b.cast.length) {
-        parts.push('<div class="ra-sub">待建档的新角色</div><p class="ra-note">剧本里新增的核心人物。写入时照参考条目（或模板库）的写法建档，写进去之后能在「设置 → 改动记录」里撤销。</p>'
+        parts.push('<div class="ra-sub">还没写进世界书的新角色</div><p class="ra-note">剧本里新增、还没写进世界书的核心人物：配置里的「新增核心角色自动写入世界书」关着，或者自动写入没成（原因写在下面）。写入时照参考条目（或模板库）的写法建档，写进去之后能在「设置 → 改动记录」里撤销。</p>'
           + b.cast.map(function (item) {
             var busy = item.status === 'writing';
             return '<div class="ra-item"><div class="ra-item-main"><b>' + esc(item.name) + '</b> ' + badge(CAST_STATE[item.status] || item.status, item.status === 'failed' ? 'is-bad' : busy ? 'is-warn' : '')

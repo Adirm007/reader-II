@@ -1624,9 +1624,9 @@
     }
 
     /*
-     * ---------- 新增的核心人物建档（照导演的建档：同一套设置、模板库、参考条目与权限） ----------
+     * ---------- 新增的核心人物建档（照导演的建档：同一套模板库、参考条目与权限） ----------
      * 只给 cast 里 source 为 new 的核心人物建档；交给建档模型的要点只有公开身份与锋芒、诉求与软肋、独立联系三项，再加最近的正文。
-     * 面具期的条目过防泄露（命中就打回重写），改动记录里的来源用中性名称。建档策略（自动 / 询问 / 不建）跟导演同一个设置。
+     * 面具期的条目过防泄露（命中就打回重写），改动记录里的来源用中性名称。交付后自动写入还是等用户点，看黑幕自己的开关 autoCast（默认自动）。
      */
     var wbKit = null;
     function worldbookKit() {
@@ -1642,10 +1642,18 @@
       });
       return wbKit;
     }
+    /* 建档用哪份模板（模板库里没有参考条目时）沿用导演的设置。 */
     function wbSettings() {
       var d = director();
-      try { return Object.assign({ wbPolicy: 'preview', wbTemplateId: '' }, d && typeof d.getSettings === 'function' ? d.getSettings() : {}); }
-      catch (_) { return { wbPolicy: 'preview', wbTemplateId: '' }; }
+      try { return Object.assign({ wbTemplateId: '' }, d && typeof d.getSettings === 'function' ? d.getSettings() : {}); }
+      catch (_) { return { wbTemplateId: '' }; }
+    }
+    /* 「新增核心角色自动写入世界书」（autoCast，默认开）：黑幕自己的开关，与导演的建档策略无关。 */
+    function castAuto() {
+      var rt = null;
+      try { rt = deps.runtime && typeof deps.runtime.status === 'function' ? deps.runtime.status(NAME) : null; } catch (_) { rt = null; }
+      var raw = Object.assign({}, getSettings(), rt && modules.isObject(rt.settings) ? rt.settings : {});
+      return raw.autoCast !== false;
     }
     function castBrief(item) {
       return [['公开身份与锋芒', item.role], ['诉求与软肋', item.desireAndWeakness], ['独立联系', item.independentLink]]
@@ -1660,9 +1668,9 @@
       });
       tell('cast');
     }
+    /* 交付后：剧本里新增的核心人物记下来；开着自动写入就挨个写进世界书，关着就列在后台剧本里等用户点。 */
     async function noteNewCast(s, delivery, op) {
-      var policy = wbSettings().wbPolicy;
-      if (policy === 'none' || !delivery || !delivery.index) return;
+      if (!delivery || !delivery.index) return;
       var known = Object.create(null);
       arr(s.data.newCast).forEach(function (c) { known[c.name] = true; });
       var add = delivery.index.cast.filter(function (c) { return c.source === 'new' && !known[c.name]; }).map(function (c) {
@@ -1672,7 +1680,7 @@
       if (!add.length) return;
       await locked(s, async function () { s.data.newCast = arr(s.data.newCast).concat(add); await persist(s); });
       tell('cast');
-      if (policy !== 'auto') return;
+      if (!castAuto()) return;
       for (var i = 0; i < add.length; i += 1) {
         if (disposed || session !== s) break;
         try { await writeCast(add[i].id, { auto: true }); } catch (_) { /* 记在条目上了 */ }
@@ -1687,10 +1695,11 @@
       if (!wbk) throw new Error('建档模块没有加载');
       var template = wbk.pickTemplate(cfg.wbTemplateId);
       if (!template) throw new Error('没有可用的条目模板');
+      /* 自动写入：开关本身就是用户的同意，「每次写入前询问」不再拦它；只读档位与禁止规则（deny）照样拦下，写不进去就别白请一次模型。 */
       if (o.auto) {
         var permission = wbk.checkPermission(template.output.targetWorldbook, item.name);
-        if (permission.decision !== 'allow') {
-          await updateCast(s, id, { error: permission.decision === 'ask' ? '等你确认：' + permission.reason : permission.reason });
+        if (permission.decision === 'deny') {
+          await updateCast(s, id, { error: permission.reason });
           return { ok: false, waiting: true };
         }
       }
@@ -1710,7 +1719,7 @@
           kind: 'skill/' + NAME + '/planner', generationId: 'reader-kuromaku-entry', maxRevisions: modules.DIRECTOR_MAX_REVISIONS,
           guard: phase === 'masked' ? function (text) { var hit = copy.leaks(text); return hit.length ? '条目里出现了不能出现的词：' + hit.join('、') : ''; } : null
         });
-        var result = await wbk.writeEntry({ book: drafted.book, entry: drafted.entry, confirmed: !o.auto });
+        var result = await wbk.writeEntry({ book: drafted.book, entry: drafted.entry, confirmed: true });
         await updateCast(s, id, { status: 'done', error: '', book: result.book, entryName: result.name, reference: drafted.reference || '', doneAt: Date.now() });
         finishTask(t, 'done', result.skipped ? '「' + result.name + '」之前已经建过档' : '「' + result.name + '」已写入《' + result.book + '》');
         return { ok: true, book: result.book, name: result.name, notes: result.notes, skipped: result.skipped };
@@ -2021,7 +2030,8 @@
           { key: 'gateMaxTokens', type: 'number', label: '当轮门控最大输出（tokens）', default: DEFAULT_LIMITS.gateMaxTokens, min: 128, max: 32768 },
           { key: 'timeoutSec', type: 'number', label: '后台请求超时（秒）', default: DEFAULT_LIMITS.timeoutSec, min: 15, max: 900, hint: '用于编局、每轮巡检与宣言审题裁决；能流式接收的连接按「连续这么久没有收到新数据」计' },
           { key: 'gateTimeoutSec', type: 'number', label: '当轮门控超时（秒）', default: DEFAULT_LIMITS.gateTimeoutSec, min: 3, max: 300, hint: '发言当轮命中关键词时的快速意图判定上限，超时自动放行不阻塞出文' },
-          { key: 'statusFloat', type: 'switch', label: '工作状态浮窗', default: true, hint: '后台干活时在页面上挂一张进度牌：在做什么、用了多久、成败与失败原因；关掉后只在面板与本页看得到' }
+          { key: 'autoCast', type: 'switch', label: '新增核心角色自动写入世界书', default: true, hint: '剧本里新增的核心人物，交付后直接照世界书里的参考条目（或模板库）写好资料、写进世界书，不用再去后台剧本里点；写进去的能在「设置 → 改动记录」里撤销，只读档位与禁止规则照样拦得住。关掉后列在「查看后台剧本」里，由你点写入或忽略' },
+          { key: 'statusFloat', type: 'switch', label: '工作状态浮窗', default: true, hint: '悬浮球不在页面上时，后台干活在页面的状态浮窗里挂一张进度牌：在做什么、用了多久、成败与失败原因。悬浮球在的时候不重复挂，状态看球与面板；关掉后浮窗里一直不挂' }
         ],
         models: { planner: { follow: 'director' }, patrol: { follow: 'director_judge' }, gate: { follow: 'patrol' } },
         hooks: [{ id: 'patrol', label: '巡检与编局', on: 'after_reply', mode: 'background', per: 'round', debounceMs: 1500, concurrency: 'queue', failLimit: FAIL_LIMIT,

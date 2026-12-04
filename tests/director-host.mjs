@@ -183,8 +183,13 @@ function makeHost(options = {}) {
   host.parent = host;
   /* 只给 Skill 探针用：补上浏览器才有的东西（事件目标、定时器、沙箱 iframe）与额外的宿主函数。不传就和原来一模一样。 */
   if (options.extend) options.extend({ host, ctx, helper, model });
-  if (options.agentSettings || options.directorSettings) {
-    ctx.extensionSettings.reader_ii = { ...(options.agentSettings ? { agent: options.agentSettings } : {}), ...(options.directorSettings ? { director: options.directorSettings } : {}) };
+  /*
+   * 新角色建档的产品默认是定稿后自动写入（12-04）。大多数用例测的是导演别的部分，建档在后台自己跑会多出模型请求与任务牌，
+   * 所以宿主默认钉在「列出来等我点」（带上 wbPolicyV，免得被当成旧版本存下的 preview）；要测产品默认值的用例传 directorSettings: null。
+   */
+  const directorSettings = options.directorSettings === null ? null : { wbPolicy: 'preview', wbPolicyV: 2, ...(options.directorSettings || {}) };
+  if (options.agentSettings || directorSettings) {
+    ctx.extensionSettings.reader_ii = { ...(options.agentSettings ? { agent: options.agentSettings } : {}), ...(directorSettings ? { director: directorSettings } : {}) };
   }
   vm.createContext(host);
   vm.runInContext(CODE, host, { filename: 'reader-ii.ext.js' });

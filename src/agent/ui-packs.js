@@ -754,6 +754,8 @@
       refresh: function (_name, now) { if (now) sync(); else schedule(); },
       sync: sync,
       shown: function (name) { var p = providerOf(name); try { return !!(p && p.shown()); } catch (_) { return false; } },
+      /* 这个包的悬浮球此刻是不是真的在页面上（打开了「面板显隐」、这个聊天里也该出现）。状态浮窗用它避免重复挂牌。 */
+      onScreen: function (name) { return units.has(name); },
       setShown: function (name, on) {
         var p = providerOf(name);
         if (!p) throw new Error('没有这个行为包：' + name);

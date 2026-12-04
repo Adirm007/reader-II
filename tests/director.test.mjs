@@ -1102,7 +1102,7 @@ test('给新角色建档：复用模板库的模板，条目带记号、不重�
   } finally { h.dispose(); }
 });
 
-test('建档走助手的权限体系：只读档位与禁止规则拦得住；「每次询问」时后台不自动写，等用户亲手点', async () => {
+test('建档走助手的权限体系：只读档位与禁止规则拦得住；选了「定稿后自动写入」就是同意，「每次询问」也照样写', async () => {
   /* 只读档位：写不了，条目标成没写成并给出原因，世界书没被碰过；也不为它白调一次模型之外的任何写入。 */
   const readonly = await activated({ agentSettings: { mode: 'readonly', approval: 'yolo' } });
   try {
@@ -1123,16 +1123,20 @@ test('建档走助手的权限体系：只读档位与禁止规则拦得住；�
     assert.equal(denied.worldbooks['Reader生成条目'], undefined);
   } finally { denied.dispose(); }
 
-  /* 策略是「自动写入」、但确认方式是「每次写入前询问」：后台不替用户做主，也不白花一次模型请求；用户亲手点了才写。 */
+  /* 策略是「定稿后自动写入」、确认方式是「每次写入前询问」：选了自动写入就是同意，后台照样写；写进去的照常记进改动记录、能撤销。 */
   const asking = await activated({ agentSettings: { mode: 'card', approval: 'ask' }, directorSettings: { enabled: true, wbPolicy: 'auto' } });
   try {
-    await until(() => asking.director.getStatus().pending.every((item) => /等你确认/.test(item.error)), '自动建档停下来等确认');
-    assert.equal(asking.model.calls.filter((call) => call.kind.startsWith('entry')).length, 0);
-    assert.equal(asking.worldbooks['Reader生成条目'], undefined);
-    const item = asking.director.getStatus().pending[0];
-    assert.equal((await asking.director.confirmPendingEntry(item.id)).ok, true, '用户亲手点 = 确认');
-    assert.equal(asking.worldbooks['Reader生成条目'].length, 1);
+    await until(() => (asking.worldbooks['Reader生成条目'] || []).length === 2 && !asking.director.getStatus().work, '「每次询问」也照样自动建档');
+    assert.equal(asking.director.getStatus().pending.length, 0);
+    assert.equal((await asking.agent.listRuns(10)).filter((run) => run.title.startsWith('导演 · 新角色建档')).length, 2, '照常记进改动记录');
   } finally { asking.dispose(); }
+  /* 只读档位照样拦下自动写入：不写、不白请模型，原因记在待建档的角色上。 */
+  const locked = await activated({ agentSettings: { mode: 'readonly', approval: 'yolo' }, directorSettings: { enabled: true, wbPolicy: 'auto' } });
+  try {
+    await until(() => locked.director.getStatus().pending.length === 2 && locked.director.getStatus().pending.every((item) => /只读/.test(item.error)), '只读档位拦下自动建档');
+    assert.equal(locked.model.calls.filter((call) => call.kind.startsWith('entry')).length, 0, '写不进去就不白请模型');
+    assert.equal(locked.worldbooks['Reader生成条目'], undefined);
+  } finally { locked.dispose(); }
 
   /* 权限允许直接写时，「自动写入」在定稿后挨个建档；「不建档」则连待办都不列。 */
   const auto = await activated({ agentSettings: { mode: 'card', approval: 'auto' }, directorSettings: { enabled: true, wbPolicy: 'auto' } });
@@ -1146,6 +1150,22 @@ test('建档走助手的权限体系：只读档位与禁止规则拦得住；�
   try {
     assert.equal(none.director.getStatus().pending.length, 0);
   } finally { none.dispose(); }
+});
+
+test('新增角色写入世界书默认自动：没存过设置时定稿后直接建档（默认的「每次询问」也写）；旧版本存下的 preview 按 auto 读，之后存的照存的来', async () => {
+  assert.deepEqual(['wbPolicy', 'wbPolicyV'].map((k) => core.normalizeSettings({})[k]), ['auto', 2]);
+  assert.equal(core.normalizeSettings({ wbPolicy: 'preview' }).wbPolicy, 'auto', '旧版本存的 preview（当时的默认值）按 auto 读');
+  assert.equal(core.normalizeSettings({ wbPolicy: 'preview', wbPolicyV: 2 }).wbPolicy, 'preview', '新版本存的照存的来');
+  assert.equal(core.normalizeSettings({ wbPolicy: 'none' }).wbPolicy, 'none');
+  const h = await activated({ directorSettings: null });
+  try {
+    await until(() => (h.worldbooks['Reader生成条目'] || []).length === 2 && !h.director.getStatus().work, '默认设置下定稿后自动建档');
+    assert.deepEqual(plain(h.worldbooks['Reader生成条目'].map((entry) => entry.name)), ['莫师傅', '港务司书记']);
+    assert.equal(h.director.getStatus().pending.length, 0, '不用再去点「写入」');
+    h.director.saveSettings({ wbPolicy: 'preview' });
+    assert.equal(h.director.getSettings().wbPolicy, 'preview', '改回「列出来等我点」并存下，之后就是它');
+    assert.equal(JSON.parse(h.storage.get('reader_ii_director_settings_v1')).wbPolicyV, 2);
+  } finally { h.dispose(); }
 });
 
 test('照已有角色条目建档（纯函数）：去掉外部资源、EJS 语法检查、【写法参考】换下模板与指令、设置照搬、索引带 template', () => {

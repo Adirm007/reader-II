@@ -1547,10 +1547,11 @@
       var settings = getSettings();
       var template = wb.pickTemplate(settings.wbTemplateId);
       if (!template) throw new Error('没有可用的条目模板');
+      /* 自动写入：建档策略选了「自动写入」就是用户的同意，「每次写入前询问」不再拦它；只读档位与禁止规则（deny）照样拦下，不白请一次模型。 */
       if (opts.auto === true) {
         var permission = wb.checkPermission(template.output.targetWorldbook, item.name);
-        if (permission.decision !== 'allow') {
-          item.error = permission.decision === 'ask' ? '等你确认：' + permission.reason : permission.reason;
+        if (permission.decision === 'deny') {
+          item.error = permission.reason;
           await persist(target, { active: true });
           emit('entries');
           return { ok: false, waiting: true };
@@ -1577,7 +1578,7 @@
         entry.job.update({ stage: item.name + '：写入「' + draft.book + '」', step: 2 });
         if (draft.reference) entry.job.log('照世界书里「' + draft.reference + '」的写法建档（条目设置照搬它的）');
         if (draft.leaks) entry.job.log('条目里有 ' + draft.leaks + ' 处与后台实情重合，已拿掉');
-        var result = await wb.writeEntry({ book: draft.book, entry: draft.entry, confirmed: opts.auto !== true });
+        var result = await wb.writeEntry({ book: draft.book, entry: draft.entry, confirmed: true });
         target.active.pendingEntries = target.active.pendingEntries.filter(function (other) { return other.id !== id; });
         target.active.createdEntries.push({ book: result.book, uid: result.uid, name: result.name, roleKind: item.kind === 'temp_event' ? 'temp_event' : 'npc', runId: result.runId, at: Date.now() });
         await persist(target, { active: true });

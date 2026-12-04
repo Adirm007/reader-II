@@ -72,11 +72,12 @@ const ENTRY_REPLY = (name, extra = '') => '<reader_entry_name>' + name + '</read
   + '\n好感表现:\n<% if ((getvar("stat_data.' + name + '.好感") || 0) > 60) { %>\n  把怀表递给对方。\n<% } else { %>\n  只顾着擦齿轮。\n<% } %>\n</reader_content>\n<reader_primary_keywords>\n' + name + '\n老莫\n</reader_primary_keywords>\n<reader_secondary_keywords></reader_secondary_keywords>';
 
 /* 假酒馆：一张卡、一个聊天、内存里的工作区；模型回复按生成 id（planner / patrol / declaration_judge / instant_gate / entry）排队给。 */
-function world({ chat = [{ is_user: false, mes: '开场白：欢迎来到雾港。', name: '角色' }], vars = { dream_persona: 'kuromaku' }, replies = {}, director, skillSettings = {}, store: preset, chatId = 'chat-1', wbPolicy = 'preview', files: privateFiles } = {}) {
+function world({ chat = [{ is_user: false, mes: '开场白：欢迎来到雾港。', name: '角色' }], vars = { dream_persona: 'kuromaku' }, replies = {}, director, skillSettings = {}, store: preset, chatId = 'chat-1', wbPolicy = 'preview', files: privateFiles, permissions = null } = {}) {
   const { ctx, M } = load();
   const handlers = {}, store = new Map(Object.entries(preset || {})), calls = [], queues = {};
   let registeredPkg = null;
-  const runtimeCfg = { ...skillSettings }, hookPauses = {}, controlCalls = [];
+  /* 「新增核心角色自动写入世界书」的产品默认是开；大多数用例测的是别的，建档在后台自己跑会多出模型请求与任务牌，所以假酒馆默认关着，要测的用例自己打开。 */
+  const runtimeCfg = { autoCast: false, ...skillSettings }, hookPauses = {}, controlCalls = [];
   /* 真的任务看板：牌子的开、改、收与「留着不撤」都按 jobs.js 走；seen 记下每一次变化（看流式进度写没写进阶段）。 */
   const board = M.createJobBoard(), seen = [];
   board.onChange((job, why) => seen.push({ ...job, why }));
@@ -115,7 +116,7 @@ function world({ chat = [{ is_user: false, mes: '开场白：欢迎来到雾港�
   };
   const vfs = { readText: async (p) => (store.has(p) ? store.get(p) : null), write: async (p, t) => { store.set(p, String(t)); }, remove: async (p) => { store.delete(p); } };
   const dir = director === undefined ? { getSettings: () => ({ wbPolicy, wbTemplateId: '' }) } : director;
-  const deps = { vfs, files: privateFiles || null, registry, runtime, jobs: board,
+  const deps = { vfs, files: privateFiles || null, registry, runtime, jobs: board, permissions,
     core: () => ({ isEnabled: () => true, isCoexisting: () => false }), director: () => dir || null,
     onHost: (name, fn) => { (handlers[name] ||= []).push(fn); return { stop() {} }; } };
   const api = M.createKuromaku({ host: ctx, console: { warn() {}, info() {}, log() {}, error() {} } }, kit, llm, deps);
@@ -586,7 +587,7 @@ test('存储：剧本按版本存，没有快照引用的版本提交时删掉�
 test('新角色建档：只给 cast 里 source 为 new 的人建档；照世界书里参考条目的写法（去外部资源、保留 EJS、照搬设置）；要点只给三项；面具期过防泄露', async () => {
   const w = await started();
   const view = plain(await w.api.backstage());
-  assert.deepEqual(view.cast.map((c) => [c.name, c.status, c.template.entry]), [['莫师傅', 'pending', '艾琳']], '建档策略「询问」：列出来等用户点');
+  assert.deepEqual(view.cast.map((c) => [c.name, c.status, c.template.entry]), [['莫师傅', 'pending', '艾琳']], '自动写入关着：列出来等用户点');
   w.queue('entry', ENTRY_REPLY('莫师傅', '\n她说过：「黑幕早就落下了。」'), ENTRY_REPLY('莫师傅'));
   const done = await w.api.writeCast(view.cast[0].id);
   assert.deepEqual([done.ok, done.book, done.name], [true, '我的人物志', '莫师傅']);
@@ -610,13 +611,34 @@ test('新角色建档：只给 cast 里 source 为 new 的人建档；照世界�
   assert.equal(card.title, '书页茶席 · 整理人物');
 });
 
+test('新增核心角色自动写入世界书（默认开）：交付后直接照参考条目写进世界书，不用去后台剧本里点；「每次写入前询问」不拦，只读与禁止规则照样拦', async () => {
+  const settings = world().pkg().manifest.settings;
+  assert.equal(settings.find((s) => s.key === 'autoCast').default, true);
+  /* 开着：确认方式是「每次写入前询问」也照样写进去（开关本身就是同意），后台剧本里不再有待办。 */
+  const ask = { evaluate: () => ({ decision: 'ask', reason: '每次写入前会请用户确认' }) };
+  const w = await started({ skillSettings: { autoCast: true }, permissions: ask, replies: { entry: [ENTRY_REPLY('莫师傅')] } });
+  await until(() => w.board.list().some((j) => j.kind === 'entry' && j.state === 'done'), '交付后自动建档');
+  assert.ok(w.store.get('wb:/我的人物志/莫师傅').includes('<% if ((getvar("stat_data.莫师傅.好感")'), '写进了世界书');
+  assert.equal(w.of('entry').length, 1);
+  assert.ok(w.of('entry')[0].messages[1].content.includes('【写法参考】'), '照参考条目写');
+  assert.deepEqual(plain(await w.api.backstage()).cast, [], '后台剧本里没有待办');
+  /* 只读档位 / 禁止规则（deny）：不写，也不白请一次模型；原因记在待办上。 */
+  const deny = { evaluate: () => ({ decision: 'deny', reason: '当前权限档位是「只读」' }) };
+  const d = await started({ skillSettings: { autoCast: true }, permissions: deny });
+  let view = null;
+  for (let i = 0; i < 400 && !(view && view.cast[0] && view.cast[0].error); i += 1) { view = plain(await d.api.backstage()); await sleep(5); }
+  assert.deepEqual(view.cast.map((c) => [c.name, c.status, c.error]), [['莫师傅', 'pending', '当前权限档位是「只读」']]);
+  assert.equal(d.of('entry').length, 0, '写不进去就不白请模型');
+  assert.equal(d.store.has('wb:/我的人物志/莫师傅'), false);
+});
+
 test('配置：编局 agent 的最大输出与超时取黑幕的设置，工具轮数取主助手的设置（经导演的 planningKit）；巡检、裁决与门控照旧', async () => {
   const director = { getSettings: () => ({ wbPolicy: 'none' }), planningKit: () => ({ tools: () => [], materials: async () => ({ text: '### 主角\n林' }), toolConfig: () => ({ maxSteps: 3, resultCap: 4000, toolProtocol: 'text' }) }) };
   const w = world({ director, skillSettings: { plannerMaxTokens: 16384, patrolMaxTokens: 6144, gateMaxTokens: 2048, timeoutSec: 360, gateTimeoutSec: 25 },
     replies: { patrol: [patrol()], planner: planned() } });
   const checked = SHARED.skillSchema.validate(w.pkg().manifest, 'kuromaku-game');
   assert.equal(checked.ok, true, JSON.stringify(checked.errors));
-  assert.deepEqual(plain(w.pkg().manifest.settings.map((s) => s.key)), ['plannerMaxTokens', 'patrolMaxTokens', 'gateMaxTokens', 'timeoutSec', 'gateTimeoutSec', 'statusFloat']);
+  assert.deepEqual(plain(w.pkg().manifest.settings.map((s) => s.key)), ['plannerMaxTokens', 'patrolMaxTokens', 'gateMaxTokens', 'timeoutSec', 'gateTimeoutSec', 'autoCast', 'statusFloat']);
   await w.api.ensure();
   await w.patrol();
   await w.planning();
