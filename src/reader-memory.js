@@ -742,7 +742,7 @@
       }
     }
 
-    async function extractOnce(body, report, signal, assertCurrent) {
+    async function extractOnce(body, report, signal, assertCurrent, onUsage) {
       var existing = existingDigest(await listAll(), body);
       assertCurrent();
       var user = ['【已有助手记忆】', existing.join('\n') || '（无）', '【用户与助手的交流】', body].join('\n');
@@ -754,7 +754,8 @@
         timeoutMs: 240000,
         retries: 1,
         signal: signal,
-        generationId: 'reader-memory'
+        generationId: 'reader-memory',
+        onUsage: onUsage
       });
       var parsed = parseExtraction(text);
       report.proposed += parsed.ops.length;
@@ -816,7 +817,7 @@
               })) throw new Error('助手对话已经变更，请重新整理');
               return { history: latest, upto: first + batchTurns.length };
             };
-            var extracted = await extractOnce(batch.join('\n'), report, opts.signal, assertBatchCurrent);
+            var extracted = await extractOnce(batch.join('\n'), report, opts.signal, assertBatchCurrent, opts.onUsage);
             assertBatchCurrent();
             await applyOps(extracted.ops, report, assertBatchCurrent);
             var cursor = assertBatchCurrent();
