@@ -85,6 +85,7 @@ node --test tests/*.test.mjs
 node tools/smoke/run.mjs
 node tools/smoke/run.mjs card
 node tools/agent-eval.mjs --list
+node tools/agent-eval.mjs --offline --cases all --protocol both
 ```
 
 [工作流测试](../tests/agent-workflows.test.mjs)覆盖重复与超长结果、精确编辑、失败恢复、交接、用量、行为包和自定义界面。[浏览器脚本](../tools/smoke/scenario.js)使用本地模拟酒馆，测试实际页面渲染、草稿保留、本地动作、跨轮结果、刷新后的持久化与撤销。它还让模型先漏掉行为包启用步骤，验证系统能核对运行时状态、反馈给模型补做，再检查面板入口和真实点击结果。
@@ -96,8 +97,8 @@ node tools/agent-eval.mjs --endpoint http://127.0.0.1:1234/v1/chat/completions -
 ```
 
 - `lookup` 读到指定事实且资料未改动。`edit` 只改指定内容并能撤回。`ignored` 识别宿主没有保存并说明。`ui` 保留原按钮、准确新增草稿按钮并可撤销。`pack` 核对试跑、启用、面板显示条件和一次本地动作。内存宿主只核对显示条件，真实挂载由浏览器脚本覆盖。
-- `--protocol` 可选 `auto`、`native` 或 `text`，默认自动。用 `byCase` 分题查看统计，`rows` 中保留每次的实际协议、轨迹和验收项。
-- `passed / tasks` 看达成率。`p95ms` 是模型和工具执行耗时的第 95 百分位，不含之后的验收操作。小样本下应同时看逐次结果。
+- 默认运行上述五题。`--cases all` 增加原值保留、已满足重放、停止后续做、同名澄清与逐条记录。`--protocol` 可选 `auto`、`native`、`text`、`both`，默认自动。配对时每题使用两个独立宿主。详见[任务验收与续做](夜梦助手-任务验收与续做.md)。
+- `passed / tasks` 看达成率。`p95ms` 是任务执行耗时的第 95 百分位。逐条记录题计入事件处理与暂停。小样本下应同时看逐次结果。
 - `tokensPerPass` 为全部尝试报告的输入和输出总和除以成功数，失败尝试花掉的 token 也算进成本。缺报或全部失败时返回 `null`。`cacheRead` 已包含在输入里。`estimatedMainInput` 用于分析请求体积。计费还需结合具体服务的价格与缓存规则。
 - `result.usage` 和对话中助手回复的 `usage` 把主请求、摘要、子代理、随工具发起的模型调用分开。刷新后仍能查看上轮用量，回放对话时不把用量送给模型。没有提供用量的通道、独立运行的后台任务、媒体和外部服务仍要单独核算。
 
